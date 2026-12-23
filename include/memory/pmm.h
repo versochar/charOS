@@ -3,10 +3,18 @@
 
 #include <stdint.h>
 
-#define PMM_MAX_MEMORY   (256 * 1024 * 1024)  // 256 MB
 #define PMM_PAGE_SIZE    4096
-#define PMM_MAX_FRAMES   (PMM_MAX_MEMORY / PMM_PAGE_SIZE) // 65536
-#define PMM_BITMAP_SIZE  (PMM_MAX_FRAMES / 8) // 8192 byte
+/* 32-bit fiziksel adres sınırı. 64-bit sabit: 32-bit derlemede 4UL taşar! */
+#define PMM_MAX_MEMORY_32BIT  (0x100000000ULL)  // 4GB limit for 32-bit phys
+
+// Dynamic limits - set at runtime by pmm_init
+extern uint64_t pmm_max_memory;
+extern uint32_t pmm_max_frames;
+extern uint32_t pmm_bitmap_size;
+extern uint8_t* pmm_bitmap;
+extern uint16_t* pmm_refcount;
+/* Bitmap/refcount bölgesinin sonu - kheap bundan SONRA başlamalı */
+extern uint32_t pmm_metadata_end;
 
 /* Multiboot info (Multiboot1) */
 struct multiboot_info {

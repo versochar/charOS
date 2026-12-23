@@ -6,15 +6,25 @@
 #include <fs/chfs.h>
 #include <drivers/serial.h>
 #include <memory/kheap.h>
+#include <core/krand.h>
+#include <core/aslr.h>
 #include <string.h>
 
 #define MMAP_BASE 0x3000000  // 48MB - mmap bölgesi başlangıcı
 #define MMAP_MAX  0x4000000  // 64MB
 
 static uint32_t mmap_next = MMAP_BASE;
+static int mmap_rand_seeded = 0;
 
 void mmap_init_task(struct task* t) {
     t->vmas = 0;
+    /* 3B: ilk kullanımda ASLR taban kayması (mmap bölgesi içinde 4KB hizalı
+     * rastgele başlangıç). 16MB bölgenin üst 1MB'ına kadar kaydırılır. */
+    if (!mmap_rand_seeded) {
+        mmap_next = MMAP_BASE + ((krand_next() & 0xFFu) << 12);
+        if (mmap_next >= MMAP_MAX) mmap_next = MMAP_BASE;
+        mmap_rand_seeded = 1;
+    }
 }
 
 static struct vm_area* find_vma(struct task* t, uint32_t va) {
@@ -31,29 +41,59 @@ void* sys_mmap(uint32_t addr, uint32_t len, int prot, int flags, int fd, uint32_
     int cpu = cpu_id_get();
     struct task* cur = current_per_cpu[cpu] ? current_per_cpu[cpu] : task_current();
     if (!cur || !cur->cr3) return MAP_FAILED;
+    if (!mmap_rand_seeded) { mmap_init_task(cur); }
     if (len == 0) return MAP_FAILED;
+    /* 3B/3E: W^X — kullanıcı eşlemesi hem yazılabilir hem çalıştırılabilir
+     * olamaz (PROT_WRITE|PROT_EXEC reddedilir). */
+    if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) return MAP_FAILED;
     len = (len + 0xFFF) & ~0xFFF;
+    if (len > MMAP_MAX - MMAP_BASE) return MAP_FAILED; /* taşma / alan aşımı */
     // addr hint: eğer MAP_FIXED değilse, mmap_next kullan
     uint32_t start;
     if ((flags & MAP_FIXED) && addr) {
         start = addr & ~0xFFF;
+        /* GÜVENLİK: MAP_FIXED yalnızca kullanıcı mmap bölgesinde serbest.
+         * Aksi halde 0-8MB'daki PAYLAŞILAN çekirdek sayfa tablolarına
+         * PAGE_USER bir eşleme yazılır -> kullanıcı çekirdek belleğine
+         * erişebilir (ayrıcalık yükselmesi). */
+        if (start < MMAP_BASE || start + len > MMAP_MAX || start + len < start)
+            return MAP_FAILED;
     } else {
-        start = mmap_next;
-        mmap_next += len;
-        if (mmap_next >= MMAP_MAX) mmap_next = MMAP_BASE;
-        // çakışma kontrolü (basit)
-        for (int i = 0; i < 8; i++) {
+        /* 3G: ASLR — her mmap/kütüphane için rastgele sayfa yuvası
+         * (kütüphane yükleyici de SYS_MMAP kullanır). Çakışmada yeniden dene. */
+        start = 0;
+        for (int attempt = 0; attempt < 32; attempt++) {
+            uint32_t cand = aslr_mmap_addr(krand_next() ^ (uint32_t)(uintptr_t)cur, len);
+            if (!cand) return MAP_FAILED;
+            if (cand < MMAP_BASE || cand + len > MMAP_MAX) continue;
             struct vm_area* v = cur->vmas;
             int overlap = 0;
             while (v) {
-                if (!(start+len <= v->start || start >= v->end)) { overlap = 1; break; }
+                if (!(cand + len <= v->start || cand >= v->end)) { overlap = 1; break; }
                 v = v->next;
             }
-            if (!overlap) break;
-            start += 0x100000; // 1MB ileri
-            if (start + len >= MMAP_MAX) return MAP_FAILED;
+            if (!overlap) { start = cand; break; }
+        }
+        if (start == 0) {
+            /* fallback: sıralı taban */
+            start = mmap_next;
+            mmap_next += len;
+            if (mmap_next >= MMAP_MAX) mmap_next = MMAP_BASE;
+            for (int i = 0; i < 8; i++) {
+                struct vm_area* v = cur->vmas;
+                int overlap = 0;
+                while (v) {
+                    if (!(start+len <= v->start || start >= v->end)) { overlap = 1; break; }
+                    v = v->next;
+                }
+                if (!overlap) break;
+                start += 0x100000;
+                if (start + len >= MMAP_MAX) return MAP_FAILED;
+            }
         }
     }
+    if (start < MMAP_BASE || start + len > MMAP_MAX || start + len < start)
+        return MAP_FAILED;
     // VMA oluştur
     struct vm_area* vma = (struct vm_area*)kmalloc(sizeof(struct vm_area));
     if (!vma) return MAP_FAILED;
@@ -124,6 +164,8 @@ int mmap_handle_fault(uint32_t va, int write) {
     uint32_t page_va = va & ~0xFFF;
     int page_flags = PAGE_USER;
     if (vma->prot & PROT_WRITE) page_flags |= PAGE_RW;
+    /* 3E: W^X — yürütülebilir değilse NX (PAE) */
+    if (!(vma->prot & PROT_EXEC)) page_flags |= PAGE_NX;
     // File-backed ise dosyadan oku
     if (!(vma->flags & MAP_ANONYMOUS) && vma->fd >= 0) {
         // File-backed: fd'den oku

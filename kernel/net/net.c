@@ -42,6 +42,8 @@ struct udp_sock {
     uint32_t rip;
     uint8_t rbuf[2048];
     int rlen;
+    uint32_t rsip;
+    uint16_t rsport;
 };
 #define UDP_MAX_SOCK 4
 static struct udp_sock udp_socks[UDP_MAX_SOCK];
@@ -242,6 +244,43 @@ int udp_sock_send(int s, uint32_t dst_ip, uint16_t dport, const uint8_t* data, i
     return r;
 }
 
+/* 5.2e: UDP receive/pending/close/port */
+int udp_sock_pending(int s) {
+    if (s < 0 || s >= UDP_MAX_SOCK || !udp_socks[s].used) return 0;
+    return udp_socks[s].rlen > 0 ? udp_socks[s].rlen : 0;
+}
+
+int udp_sock_recvfrom(int s, uint8_t* out, int max, uint32_t* sip, uint16_t* sport) {
+    if (s < 0 || s >= UDP_MAX_SOCK || !udp_socks[s].used) return -1;
+    if (!out || max <= 0) return -1;
+    int n = udp_socks[s].rlen;
+    if (n <= 0) return 0;
+    if (sip) *sip = udp_socks[s].rsip;
+    if (sport) *sport = udp_socks[s].rsport;
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) out[i] = udp_socks[s].rbuf[i];
+    for (int i = 0; i < udp_socks[s].rlen - n; i++)
+        udp_socks[s].rbuf[i] = udp_socks[s].rbuf[i + n];
+    udp_socks[s].rlen -= n;
+    return n;
+}
+
+int udp_sock_recv(int s, uint8_t* out, int max) {
+    return udp_sock_recvfrom(s, out, max, 0, 0);
+}
+
+void udp_sock_close(int s) {
+    if (s < 0 || s >= UDP_MAX_SOCK) return;
+    udp_socks[s].used = 0;
+    udp_socks[s].rlen = 0;
+}
+
+int udp_sock_set_port(int s, uint16_t lport) {
+    if (s < 0 || s >= UDP_MAX_SOCK || !udp_socks[s].used) return -1;
+    udp_socks[s].lport = lport;
+    return 0;
+}
+
 /* Gelen IPv4 paketini dağıt */
 static void ip_handle(const uint8_t* p, int len) {
     if (len < 20) return;
@@ -266,6 +305,8 @@ static void ip_handle(const uint8_t* p, int len) {
                     if (n > (int)sizeof(udp_socks[i].rbuf)) n = sizeof(udp_socks[i].rbuf);
                     for (int k = 0; k < n; k++) udp_socks[i].rbuf[k] = pl[8 + k];
                     udp_socks[i].rlen = n;
+                    udp_socks[i].rsip = src;
+                    udp_socks[i].rsport = get16(pl);
                     break;
                 }
             }
@@ -299,6 +340,15 @@ void net_init(void) {
 }
 
 void net_poll(void) { e1000_poll(); }
+
+/* 5.2b: tcp.c'nin gerçek ağ için ARP önbelleğine erişimi */
+int net_arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
+    uint8_t* m = arp_lookup(ip);
+    if (!m || !mac_out) return -1;
+    for (int i = 0; i < 6; i++) mac_out[i] = m[i];
+    return 0;
+}
+void net_arp_request(uint32_t ip) { arp_request(ip); }
 
 /* 21A: gerçek çevrim testi — ARP öğren + ICMP echo yanıtı + UDP TX dolmuş.
  * QEMU slirp gateway (10.0.2.2) ARP ve ping'i yanıtlar. */

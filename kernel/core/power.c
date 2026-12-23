@@ -49,16 +49,28 @@ uint32_t power_idle_pct(void) {
 }
 
 int power_selftest(void) {
+    /* 31.3-fix: timer IRQ'su selftest sırasında power_note_tick çağırıp
+     * sayaçları bozabiliyordu (idle%0 kontrolü yarışı). Kernelde IRQ'yu
+     * kısa süre kapat; host testinde etkisiz. */
+#ifdef __CHAROS_KERNEL__
+    uint32_t efl;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(efl) :: "memory");
+#endif
+    int rc = 0;
     power_init();
-    if (power_get_policy() != POWER_BALANCED) return -1;
-    if (power_idle_pct() != 0) return -2; /* sayaçsız %0 */
-    if (power_set_policy(99) == 0) return -3;
-    if (power_set_policy(POWER_SAVER) != 0) return -4;
+    if (power_get_policy() != POWER_BALANCED) { rc = -1; goto out; }
+    if (power_idle_pct() != 0) { rc = -2; goto out; }
+    if (power_set_policy(99) == 0) { rc = -3; goto out; }
+    if (power_set_policy(POWER_SAVER) != 0) { rc = -4; goto out; }
     power_note_tick(1);
     power_note_tick(1);
     power_note_tick(0);
-    if (power_idle_ticks() != 2 || power_busy_ticks() != 1) return -5;
-    if (power_idle_pct() != 66) return -6; /* 200/3=66 */
+    if (power_idle_ticks() != 2 || power_busy_ticks() != 1) { rc = -5; goto out; }
+    if (power_idle_pct() != 66) { rc = -6; goto out; }
+out:
     power_init();
-    return 0;
+#ifdef __CHAROS_KERNEL__
+    __asm__ volatile("pushl %0; popfl" :: "r"(efl) : "memory", "cc");
+#endif
+    return rc;
 }

@@ -1,5 +1,7 @@
 #include <process/futex.h>
+#include <core/cpu_sec.h>
 #include <process/task.h>
+#include <process/signal.h>
 #include <core/spinlock.h>
 #include <drivers/vga.h>
 #include <drivers/serial.h>
@@ -32,7 +34,10 @@ static int futex_get_user(uint32_t uaddr, uint32_t* out) {
     if (!uaddr) return -1;
     if (!paging_get_phys(uaddr)) return -1;
     if (!paging_get_phys(uaddr + 3)) return -1;
-    *out = *(volatile uint32_t*)uaddr;
+    cpu_sec_stac();
+    uint32_t v = *(volatile uint32_t*)uaddr;
+    cpu_sec_clac();
+    *out = v;
     return 0;
 }
 
@@ -58,6 +63,11 @@ int futex_wait(uint32_t uaddr, uint32_t val) {
         spin_unlock_irqrestore(&futex_lock, flags);
         return -1;
     }
+    /* EINTR: bloklamadan önce pending sinyal varsa slot ayırma */
+    if (signal_has_pending(cur)) {
+        spin_unlock_irqrestore(&futex_lock, flags);
+        return -1;
+    }
     fut_slots[i].used = 1;
     fut_slots[i].uaddr = uaddr;
     fut_slots[i].asid = cur->cr3;
@@ -65,6 +75,18 @@ int futex_wait(uint32_t uaddr, uint32_t val) {
     cur->state = TASK_BLOCKED;
     spin_unlock_irqrestore(&futex_lock, flags);
     schedule();
+    /* EINTR: sinyal uyandırdıysa slot'u serbest bırakıp dön.
+     * futex_wake zaten temizlediyse (waiter != cur) dokunma. */
+    if (signal_has_pending(cur)) {
+        uint32_t fl;
+        spin_lock_irqsave(&futex_lock, &fl);
+        if (fut_slots[i].used && fut_slots[i].waiter == cur) {
+            fut_slots[i].used = 0;
+            fut_slots[i].waiter = 0;
+        }
+        spin_unlock_irqrestore(&futex_lock, fl);
+        return -1;
+    }
     return 0; /* uyandırıldı */
 }
 

@@ -14,6 +14,14 @@ u64 longmode_get_efer(void) {
     return (hi << 32) | (lo & 0xFFFFFFFFULL);
 }
 
+void longmode_enable_nxe(void) {
+    /* IA32_EFER (0xC0000080) bit 11 = NXE: NX (bit 63) PTE'lerini etkinleştir */
+    u64 lo, hi;
+    __asm__ volatile("mov $0xC0000080, %%ecx; rdmsr" : "=a"(lo), "=d"(hi) :: "rcx");
+    lo |= (1ULL << 11);
+    __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(0xC0000080) : "memory");
+}
+
 void longmode_enable_paging(u64 pml4_phys) {
     /* PML4 yukle; paging zaten aktif varsayilir (UEFI long mode'dayiz).
      * Gercek gecis boot64.s + UEFI loader'da olur; burada sadece CR3 guncellenir. */

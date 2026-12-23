@@ -1,0 +1,121 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HcharOS 64-bit UEFI loader (PIE+KASLR)
+kernel64.elf ok=415232B
+gui.mode bayragi=1 (etkilesimli)
+i3.conf bundle entries=12 bytes=142995
+KASLR base=0x0000000008c00000
+relocs=35
+kernel64 yerlesti 0x0000000008c00000..0x0000000008e82000 entry=0x0000000008c00000
+SMP MADT lapic_count=2
+charOS64 UEFI loader + kernel64
+KASLR=0x0000000008c00000
+GOP fb=0x0000000080000000 1024x768 pitch=4096
+ExitBootServices + long mode'a gecis...
+
+K[64] charOS-64 kernel: UEFI -> long mode boot
+[K64] long mode (EFER.LMA+LME) [PASS]
+[K64] KASLR load base=0x0000000008C00000 reloc=ok [PASS]
+[K64] bootinfo magic OK; mmap entries=22
+[K64] kernel image=0x0000000008C00000..0x0000000008E81008 size=2564 KB
+[K64] pmm64 total=251115 free=250957
+[K64] pmm64 alloc/free/pattern [PASS]
+[K64] paging64 identity map (2MB pages) + NX [PASS]
+[K64] mapped RAM limit=0x000000003F200000
+[K64] paging64 multi-PT user map [PASS]
+[K64] GUI blob spawn/multi-page CR3 [PASS]
+[K64] gfx64 framebuffer PAT WC mapping
+[K64] hw validation build 32AV
+[K64] GOP framebuffer console ready 1024x768 base=0x0000000080000000
+[K64] gfx64 backbuffer 1024x768 pages=768 [PASS]
+[K64] gdt64/tss64 (ltr=0x18) [PASS]
+[K64] #BP caught by IDT64 handler, resuming
+[K64] idt64 exception (#BP) round-trip [PASS]
+[K64] syscall64 MSRs (STAR/LSTAR/SFMASK/SCE) [PASS]
+[K64] syscall table 105/105 [PASS]
+[K64] timer PIC-PIT IRQ0 100Hz [PASS]
+[K64] input64 init ps2 mouse=1 keyboard=1
+[K64] SMP MADT cpu_ids=2 AP online=1 jobs=2 [PASS]
+[K64] SMP per-CPU GDT/TSS+AP jobs [PASS]
+[K64] SMP AP LAPIC timer ticks [PASS] bus=998MHz target=250Hz
+[K64] SMP AP preemptive ctx switch [PASS]
+[K64] i3 config bundle /boot/i3.conf -> /etc/i3/config bytes=142995 entries=12
+[K64] GUI USB probe xhci=0 err=0
+[K64] GUI interactive ready (i3 4.25-charOS; Super+Return terminal, Super+d launcher)
+[I3] config file /etc/i3/config bindings=64 rules=1 assigns=1 includes=1 lines=76 errors=0
+[I3] compositor ready
+[K64] gfx64 vsync enabled (VGA retrace)
+[WL64] term client up
+[I3] window mapped
+[I3] ipc: get_version
+[I3] ipc: workspace 2
+[I3] ipc: workspace 1
+[I3] ipc: reload
+[I3] config file /etc/i3/config bindings=64 rules=1 assigns=1 includes=1 lines=76 errors=0
+[I3] config reloaded
+[I3] exec: i3msg64
+[I3] ipc: get_version
+[I3MSG] get_version: {"major":4,"minor":25,"patch":0,"human_readable":"4.25-charOS (wl64)","loaded_config_file_name":"/etc/i3/config"}
+[I3] ipc: get_workspaces
+[I3MSG] get_workspaces: [{"num":1,"name":"1","visible":true,"focused":true,"urgent":false,"rect":{"x":0,"y":0,"width":1024,"height":744},"output":"charOS-0"}]
+[I3] ipc: get_tree
+[I3MSG] get_tree: {"id":1,"type":"root","orientation":"horizontal","layout":"splith","name":"__i3","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":768},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":2,"type":"output","orientation":"none","layout":"output","name":"charOS-0","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":3,"type":"workspace","orientation":"horizontal","layout":"splith","name":"1","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":13,"type":"con","orientation":"none","layout":"splith","name":"TERM","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":1,"focused":true,"urgent":false,"floating":"user_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]}],"floating_nodes":[],"focus":[13]},{"id":4,"type":"workspace","orientation":"horizontal","layout":"splith","name":"2","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":5,"type":"workspace","orientation":"horizontal","layout":"splith","name":"3","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":6,"type":"workspace","orientation":"horizontal","layout":"splith","name":"4","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":7,"type":"workspace","orientation":"horizontal","layout":"splith","name":"5","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":8,"type":"workspace","orientation":"horizontal","layout":"splith","name":"6","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":9,"type":"workspace","orientation":"horizontal","layout":"splith","name":"7","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":10,"type":"workspace","orientation":"horizontal","layout":"splith","name":"8","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":11,"type":"workspace","orientation":"horizontal","layout":"splith","name":"9","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":12,"type":"workspace","orientation":"horizontal","layout":"splith","name":"10","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]}],"floating_nodes":[],"focus":[3]}],"floating_nodes":[],"focus":[2]}
+[I3] ipc: get_marks
+[I3MSG] get_marks: []
+[I3] ipc: get_outputs
+[I3MSG] get_outputs: [{"name":"charOS-0","active":true,"primary":true,"rect":{"x":0,"y":0,"width":1024,"height":744},"current_workspace":"1"}]
+[I3MSG] done
+[I3] ipc: exec wldemo64 --title ChunkedDemo
+[I3] exec: wldemo64 --title ChunkedDemo
+[WL64] demo client up
+[I3] for_window match win=2
+[I3] window mapped
+[I3] window closed
+[I3] ipc: exec echo chunked-ok-very-long-command
+[I3] exec: echo chunked-ok-very-long-command
+[WL64] term client up
+[I3] window mapped
+[I3] window closed
+[I3] ipc: exec wldemo64 --title AssignedDemo
+[I3] exec: wldemo64 --title AssignedDemo
+[WL64] demo client up
+[I3] assign win=4 ws=2
+[I3] window mapped
+[I3] window closed
+[I3] ipc: mark termmark
+[I3] ipc: get_marks
+[I3] exec: i3msg64
+[I3] ipc: get_version
+[I3MSG] get_version: {"major":4,"minor":25,"patch":0,"human_readable":"4.25-charOS (wl64)","loaded_config_file_name":"/etc/i3/config"}
+[I3] ipc: get_workspaces
+[I3MSG] get_workspaces: [{"num":1,"name":"1","visible":true,"focused":true,"urgent":false,"rect":{"x":0,"y":0,"width":1024,"height":744},"output":"charOS-0"}]
+[I3] ipc: get_tree
+[I3MSG] get_tree: {"id":1,"type":"root","orientation":"horizontal","layout":"splith","name":"__i3","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":768},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":2,"type":"output","orientation":"none","layout":"output","name":"charOS-0","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":3,"type":"workspace","orientation":"horizontal","layout":"splith","name":"1","percent":1.0,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[{"id":13,"type":"con","orientation":"none","layout":"splith","name":"TERM","percent":0.50,"rect":{"x":0,"y":0,"width":1024,"height":744},"window":1,"focused":true,"urgent":false,"floating":"user_off","scratchpad":false,"marks":["termmark"],"nodes":[],"floating_nodes":[],"focus":[]}],"floating_nodes":[],"focus":[13]},{"id":4,"type":"workspace","orientation":"horizontal","layout":"splith","name":"2","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":5,"type":"workspace","orientation":"horizontal","layout":"splith","name":"3","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":6,"type":"workspace","orientation":"horizontal","layout":"splith","name":"4","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":7,"type":"workspace","orientation":"horizontal","layout":"splith","name":"5","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":8,"type":"workspace","orientation":"horizontal","layout":"splith","name":"6","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":9,"type":"workspace","orientation":"horizontal","layout":"splith","name":"7","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":10,"type":"workspace","orientation":"horizontal","layout":"splith","name":"8","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":11,"type":"workspace","orientation":"horizontal","layout":"splith","name":"9","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]},{"id":12,"type":"workspace","orientation":"horizontal","layout":"splith","name":"10","percent":1.0,"rect":{"x":0,"y":0,"width":0,"height":0},"window":null,"focused":false,"urgent":false,"floating":"auto_off","scratchpad":false,"marks":[],"nodes":[],"floating_nodes":[],"focus":[]}],"floating_nodes":[],"focus":[3]}],"floating_nodes":[],"focus":[2]}
+[I3] ipc: get_marks
+[I3MSG] get_marks: ["termmark"]
+[I3] ipc: get_outputs
+[I3MSG] get_outputs: [{"name":"charOS-0","active":true,"primary":true,"rect":{"x":0,"y":0,"width":1024,"height":744},"current_workspace":"1"}]
+[I3MSG] done
+[I3] ipc: exec wldemo64 --title ScratchDemo
+[I3] exec: wldemo64 --title ScratchDemo
+[WL64] demo client up
+[I3] window mapped
+[I3] window closed
+[I3] exec: i3event64
+[I3EVENT] subscribed mask=29
+[I3] subscribe conn=9 mask=29
+[I3EVENT] binding: {"change":"run","binding":{"command":"workspace","event_state_mask":["Mod4"],"input_code":50,"symbol":null,"input_type":"keyboard"}}
+[I3EVENT] workspace: {"change":"focus","current":{"num":2,"name":"2","visible":true,"focused":true,"urgent":false,"rect":{"x":0,"y":0,"width":1024,"height":744},"output":"charOS-0"},"old":{"num":1,"name":"1","visible":false,"focused":false,"urgent":false,"rect":{"x":0,"y":0,"width":0,"height":0},"output":"charOS-0"}}
+[I3EVENT] window: {"change":"focus","container":null}
+[I3EVENT] binding: {"change":"run","binding":{"command":"workspace","event_state_mask":["Mod4"],"input_code":49,"symbol":null,"input_type":"keyboard"}}
+[I3EVENT] done events=4
+[I3] exec: wlterm64
+[WL64] term client up
+[I3] window mapped
+[I3] spawn ok
+[WL64] demo client up
+[I3] window mapped
+[I3] window closed
+37129[WL64] demo client up
+[I3] window mapped
+[I3] window closed
+037129[I3] ipc: keyboard_layout tr
+[I3] keyboard layout tr

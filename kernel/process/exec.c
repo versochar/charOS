@@ -1,4 +1,5 @@
 #include <process/exec.h>
+#include <core/cpu_sec.h>
 #include <process/task.h>
 #include <memory/paging.h>
 #include <memory/mmap.h>
@@ -11,11 +12,13 @@
 #include <drivers/serial.h>
 #include <core/isr.h>
 #include <core/syscall.h>
+#include <core/aslr.h>
+#include <core/krand.h>
 #include <string.h>
 
 #define USER_CODE_BASE  0x1000000
-#define USER_STACK_BASE 0x1400000
-#define USER_STACK_SIZE 0x4000
+#define USER_CODE_LIMIT ASLR_CODE_LIMIT   /* 3G: kod üst sınırı (stack min altı) */
+#define USER_STACK_SIZE ASLR_STACK_SIZE
 
 // 13A: ELF32
 #define ELF_MAGIC0 0x7F
@@ -106,71 +109,10 @@ int exec_flat(const char* path, const char* args) {
         tokbuf[i][L] = '\0';
         tok[i] = tokbuf[i];
     }
-    struct task* cur = task_current();
-    if (!cur || !cur->cr3) return -1;
-
-    uint32_t cr3 = cur->cr3;
-
-    // 13C: VMA'ları temizle (stack hariç)
-    struct vm_area* v = cur->vmas;
-    while (v) {
-        struct vm_area* nxt = v->next;
-        if (v->start != USER_STACK_BASE) {
-            for (uint32_t va = v->start; va < v->end; va+=0x1000) {
-                uint32_t phys = paging_get_phys(va);
-                if (phys) pmm_free_frame(phys & ~0xFFF);
-                paging_unmap_in_space(cr3, va);
-            }
-            kfree(v);
-        } else {
-            // stack VMA'sını koru ama içini sıfırlayacağız
-        }
-        v = nxt;
-    }
-    // Stack VMA'sını bul ve koru
-    struct vm_area* stack_vma = 0;
-    v = cur->vmas;
-    while (v) { if (v->start == USER_STACK_BASE) { stack_vma = v; break; } v = v->next; }
-    // Tüm VMA listesini temizle ve sadece stack'i bırak
-    v = cur->vmas;
-    while (v) { struct vm_area* nxt = v->next; if (v != stack_vma) kfree(v); v = nxt; }
-    cur->vmas = stack_vma;
-    if (stack_vma) stack_vma->next = 0;
-    else {
-        // Stack VMA yoksa oluştur (demand için)
-        stack_vma = (struct vm_area*)kmalloc(sizeof(struct vm_area));
-        if (stack_vma) {
-            stack_vma->start = USER_STACK_BASE;
-            stack_vma->end = USER_STACK_BASE + USER_STACK_SIZE;
-            stack_vma->prot = PROT_READ | PROT_WRITE;
-            stack_vma->flags = MAP_PRIVATE | MAP_ANONYMOUS;
-            stack_vma->fd = -1;
-            stack_vma->next = 0;
-            cur->vmas = stack_vma;
-        }
-    }
-    // 12C: Eski user code'u temizle
-    for (int r = 0; r < cur->user_region_count; r++) {
-        uint32_t base = cur->user_regions[r].base;
-        uint32_t pages = cur->user_regions[r].pages;
-        if (base == USER_STACK_BASE) continue;
-        for (uint32_t i = 0; i < pages; i++) {
-            uint32_t vaddr = base + i * 0x1000;
-            uint32_t phys = paging_get_phys(vaddr);
-            if (phys) pmm_free_frame(phys & ~0xFFF);
-            paging_unmap_in_space(cr3, vaddr);
-        }
-    }
-    int new_count = 0;
-    for (int r = 0; r < cur->user_region_count; r++) {
-        if (cur->user_regions[r].base == USER_STACK_BASE) {
-            cur->user_regions[new_count++] = cur->user_regions[r];
-        }
-    }
-    cur->user_region_count = new_count;
-
-    // 13A: ELF veya flat - file'ı önce kernel heap'e oku ve magic'e bak
-    char* file_buf = (char*)kmalloc(sz);
+    /* 13A: dosyayı ÖNCE oku ve ELF'i doğrula (adres alanını yıkmadan önce).
+     * Böylece bozuk/mesaj dışı bir dosya exec'i yarıda bırakıp süreci
+     * bozmaz; ayrıca sınır kontrolleri burada yapılır. */
+    char* file_buf = (char*)kmalloc(sz ? sz : 1);
     if (!file_buf) return -1;
     if (chfs_read_file(path, file_buf, sz) < 0) { kfree(file_buf); return -1; }
     struct elf32_ehdr* eh = (struct elf32_ehdr*)file_buf;
@@ -180,12 +122,87 @@ int exec_flat(const char* path, const char* args) {
                   eh->e_ident[4] == ELF_CLASS_32);
     uint32_t entry = USER_CODE_BASE;
     if (is_elf) {
-        if (eh->e_type != ET_EXEC || eh->e_phnum == 0) { kfree(file_buf); return -1; }
+        if (eh->e_type != ET_EXEC || eh->e_phnum == 0 || eh->e_phnum > 16 ||
+            eh->e_phentsize < sizeof(struct elf32_phdr) ||
+            (uint32_t)eh->e_phoff > (uint32_t)sz ||
+            (uint64_t)eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize > (uint32_t)sz) {
+            kfree(file_buf); return -1;
+        }
         entry = eh->e_entry;
-        // Her PT_LOAD segmentini yükle
+        if (entry < USER_CODE_BASE || entry >= USER_CODE_LIMIT) { kfree(file_buf); return -1; }
         for (int i = 0; i < eh->e_phnum; i++) {
             struct elf32_phdr* ph = (struct elf32_phdr*)(file_buf + eh->e_phoff + i*eh->e_phentsize);
             if (ph->p_type != PT_LOAD) continue;
+            if (ph->p_filesz > ph->p_memsz) { kfree(file_buf); return -1; }
+            /* 3B: W^X — yazılabilir+çalıştırılabilir segment reddedilir */
+            if ((ph->p_flags & 0x1) && (ph->p_flags & 0x2)) { kfree(file_buf); return -1; }
+            if (ph->p_offset > (uint32_t)sz ||
+                ph->p_filesz > (uint32_t)sz - ph->p_offset) { kfree(file_buf); return -1; }
+            if (ph->p_memsz == 0) continue;
+            /* GÜVENLİK: yalnızca kullanıcı kod aralığı - aksi halde paylaşılan
+             * çekirdek sayfa tablolarına (0-8MB) kullanıcı eşlemesi yazılırdı. */
+            if (ph->p_vaddr < USER_CODE_BASE || ph->p_vaddr >= USER_CODE_LIMIT ||
+                ph->p_memsz > USER_CODE_LIMIT - ph->p_vaddr) { kfree(file_buf); return -1; }
+        }
+    }
+
+    struct task* cur = task_current();
+    if (!cur || !cur->cr3) { kfree(file_buf); return -1; }
+
+    uint32_t cr3 = cur->cr3;
+
+    // 3G: Tüm eski VMA'ları ve kullanıcı bölgelerini temizle; eski stack
+    // penceresi (ASLR tabanına göre 1MB aşağı dahil) tek seferde bırakılır.
+    uint32_t old_stack_base = cur->user_stack_base;
+    if (!old_stack_base) old_stack_base = 0x1400000u; /* eski sabit fallback */
+    struct vm_area* v = cur->vmas;
+    while (v) {
+        struct vm_area* nxt = v->next;
+        if (v->start != old_stack_base) {
+            for (uint32_t va = v->start; va < v->end; va += 0x1000) {
+                uint32_t phys = paging_get_phys(va);
+                if (phys) pmm_free_frame(phys & ~0xFFF);
+                paging_unmap_in_space(cr3, va);
+            }
+        }
+        kfree(v);
+        v = nxt;
+    }
+    cur->vmas = 0;
+
+    for (int r = 0; r < cur->user_region_count; r++) {
+        uint32_t base = cur->user_regions[r].base;
+        uint32_t pages = cur->user_regions[r].pages;
+        if (base == old_stack_base) continue;
+        for (uint32_t i = 0; i < pages; i++) {
+            uint32_t vaddr = base + i * 0x1000;
+            uint32_t phys = paging_get_phys(vaddr);
+            if (phys) pmm_free_frame(phys & ~0xFFF);
+            paging_unmap_in_space(cr3, vaddr);
+        }
+    }
+    cur->user_region_count = 0;
+    /* Eski stack sayfaları (CoW paylaşımlıysa ref düşer) */
+    {
+        uint32_t lo = old_stack_base - 0x100000u;
+        if (lo < 0x100000u) lo = 0x100000u;
+        uint32_t hi = old_stack_base + USER_STACK_SIZE;
+        for (uint32_t va = lo; va < hi; va += 0x1000) {
+            uint32_t phys = paging_get_phys(va);
+            if (phys) pmm_free_frame(phys & ~0xFFF);
+            paging_unmap_in_space(cr3, va);
+        }
+    }
+    cur->user_stack_base = 0;
+    cur->brk_base = 0; /* 3G: exec sonrası heap tabanı yeniden ASLR */
+    cur->brk_cur = 0;
+
+    // 13A: (zaten doğrulanmış) ELF veya flat içeriği yükle
+    if (is_elf) {
+        // Her PT_LOAD segmentini yükle
+        for (int i = 0; i < eh->e_phnum; i++) {
+            struct elf32_phdr* ph = (struct elf32_phdr*)(file_buf + eh->e_phoff + i*eh->e_phentsize);
+            if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
             uint32_t vaddr = ph->p_vaddr;
             uint32_t memsz = ph->p_memsz;
             uint32_t filesz = ph->p_filesz;
@@ -195,7 +212,11 @@ int exec_flat(const char* path, const char* args) {
                 uint32_t va = (vaddr & ~0xFFF) + p*0x1000;
                 uint32_t frame = pmm_alloc_frame();
                 if (!frame) { kfree(file_buf); return -1; }
-                paging_map_in_space(cr3, va, frame, PAGE_USER | PAGE_RW);
+                /* 3E W^X: PF_W -> RW+NX, PF_X -> RO+X, diğer -> RO+NX */
+                uint32_t mflags = PAGE_USER;
+                if (ph->p_flags & 0x2) mflags |= PAGE_RW | PAGE_NX;
+                else if (!(ph->p_flags & 0x1)) mflags |= PAGE_NX;
+                paging_map_in_space(cr3, va, frame, mflags);
                 void* dst = paging_scratch_phys(frame);
                 memset(dst, 0, 0x1000);
                 uint32_t file_start = offset + p*0x1000;
@@ -231,40 +252,45 @@ int exec_flat(const char* path, const char* args) {
         entry = USER_CODE_BASE;
     }
 
-    // Stack'i yeniden kur (4 sayfa, sıfırla).
-    // KÖK NEDEN FIX: eski kod mevcut çerçeveyi scratch üzerinden yerinde
-    // sıfırlıyordu. Fork sonrası stack çerçeveleri parent ile CoW paylaşımlı
-    // olabilir; child'ın exec'i burada o PAYLAŞIMLI fiziksel sayfayı silip
-    // parent'ın canlı stack'ini (lokaller/canary/dönüş adresleri) bozuyordu
-    // ("[19A] canary clobbered"). Çözüm: her stack sayfasına DAİMA TAZE çerçeve
-    // al, eskiyi pmm_free_frame ile bırak (refcount>1 ise yalnızca ref düşer,
-    // parent'ın kopyası korunur).
+    // 3G: Yeni ASLR yığın tabanı (rastgele 4KB hizalı) ve taze sayfalar.
+    uint32_t new_stack_base = aslr_stack_base(krand_next());
+    cur->user_stack_base = new_stack_base;
     uint32_t stack_pages = USER_STACK_SIZE / 0x1000;
     for (uint32_t i = 0; i < stack_pages; i++) {
-        uint32_t vaddr = USER_STACK_BASE + i*0x1000;
-        uint32_t phys = paging_get_phys(vaddr);
         uint32_t frame = pmm_alloc_frame();
-        if (!frame) return -1;
-        if (phys) pmm_free_frame(phys & ~0xFFF);
-        paging_map_in_space(cr3, vaddr, frame, PAGE_USER | PAGE_RW);
+        if (!frame) {
+            extern void panic_handler(const char*, const char*, int);
+            panic_handler("exec: stack icin frame tukendi", __FILE__, __LINE__);
+        }
+        paging_map_in_space(cr3, new_stack_base + i*0x1000, frame,
+                            PAGE_USER | PAGE_RW | PAGE_NX);
         void* dst = paging_scratch_phys(frame);
         memset(dst, 0, 0x1000);
     }
-    // Stack region'ı ekle (eğer yoksa)
-    int has_stack = 0;
-    for (int i = 0; i < cur->user_region_count; i++) {
-        if (cur->user_regions[i].base == USER_STACK_BASE) { has_stack = 1; break; }
+    task_add_region(cur, new_stack_base, stack_pages);
+    {
+        struct vm_area* sv = (struct vm_area*)kmalloc(sizeof(struct vm_area));
+        if (sv) {
+            sv->start = new_stack_base;
+            sv->end = new_stack_base + USER_STACK_SIZE;
+            sv->prot = PROT_READ | PROT_WRITE;
+            sv->flags = MAP_PRIVATE | MAP_ANONYMOUS;
+            sv->fd = -1;
+            sv->next = cur->vmas;
+            cur->vmas = sv;
+        }
     }
-    if (!has_stack) task_add_region(cur, USER_STACK_BASE, stack_pages);
 
-    uint32_t new_esp = USER_STACK_BASE + USER_STACK_SIZE;
+    uint32_t new_esp = new_stack_base + USER_STACK_SIZE;
     /* 19A: argv bloğu — [argc][argv0..][NULL][stringler], esp=argc adresi.
      * Stack sayfaları yukarıda sıfırlandı; en üst sayfaya yazıyoruz. */
     {
         uint32_t total = 4 + (argc19 + 1) * 4 + strneed;
         total = (total + 15) & ~15u; /* 16B hizalı */
-        uint32_t base = USER_STACK_BASE + USER_STACK_SIZE - total;
+        uint32_t base = new_stack_base + USER_STACK_SIZE - total;
         uint32_t* w = (uint32_t*)base;
+        /* 3C: SMAP — kullanıcı yığınına argv yazımı AC=1 gerektirir */
+        cpu_sec_stac();
         w[0] = (uint32_t)argc19;
         uint32_t* slots = w + 1; /* argv[0..argc-1], sonra NULL */
         char* sp = (char*)(base + 4 + (argc19 + 1) * 4);
@@ -282,6 +308,7 @@ int exec_flat(const char* path, const char* args) {
             sp += (L + 3) & ~3u;
         }
         slots[argc19] = 0;
+        cpu_sec_clac();
         new_esp = base;
     }
     cur->user_eip = entry;

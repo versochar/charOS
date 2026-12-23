@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdint.h>
 
 size_t strlen(const char* s) {
     size_t n=0; while(s[n]) n++; return n;
@@ -17,6 +18,27 @@ char* strncpy(char* dst, const char* src, size_t n) {
 }
 char* strcat(char* dst, const char* src) {
     strcpy(dst+strlen(dst), src); return dst;
+}
+/* Sınırlı kopyalama/ekleme: hedef tamponu asla aşmaz, NUL garanti eder.
+ * Dönüş: kaynağın uzunluğu (kırpıldıysa strlen(dst) < dönüş). */
+size_t strlcpy(char* dst, const char* src, size_t size) {
+    size_t slen = strlen(src);
+    if (size) {
+        size_t n = slen < size - 1 ? slen : size - 1;
+        for (size_t i = 0; i < n; i++) dst[i] = src[i];
+        dst[n] = 0;
+    }
+    return slen;
+}
+size_t strlcat(char* dst, const char* src, size_t size) {
+    size_t dlen = 0;
+    while (dlen < size && dst[dlen]) dlen++;
+    size_t slen = strlen(src);
+    if (dlen == size) return size + slen; /* tampon zaten dolu/bozuk */
+    size_t n = slen < (size - dlen - 1) ? slen : (size - dlen - 1);
+    for (size_t i = 0; i < n; i++) dst[dlen + i] = src[i];
+    dst[dlen + n] = 0;
+    return dlen + slen;
 }
 int memcmp(const void* a, const void* b, size_t n) {
     const uint8_t *x=a,*y=b; for(size_t i=0;i<n;i++) if(x[i]!=y[i]) return x[i]-y[i]; return 0;

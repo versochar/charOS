@@ -100,8 +100,8 @@ void edit_render(void) {
     if (!s) return;
     gfx_fill(s, EDIT_BG);
     char status[80];
-    strcpy(status, edit_path[0] ? edit_path : "(BOS)");
-    strcat(status, " L:");
+    strlcpy(status, edit_path[0] ? edit_path : "(BOS)", sizeof(status));
+    strlcat(status, " L:", sizeof(status));
     {
         char nb[8];
         int v = edit_n, d = 0;
@@ -113,9 +113,9 @@ void edit_render(void) {
             while (rl > 0) nb[d++] = rev[--rl];
         }
         nb[d] = 0;
-        strcat(status, nb);
+        strlcat(status, nb, sizeof(status));
     }
-    if (edit_dirty_flag) strcat(status, " *");
+    if (edit_dirty_flag) strlcat(status, " *", sizeof(status));
     gfx_text_utf8(s, 4, 2, status, 0x00AAAAFFu);
     for (int r = 0; r < edit_n && r < EDIT_ROWS; r++) {
         char line[EDIT_COLS + 1];

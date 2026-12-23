@@ -57,6 +57,105 @@ typedef unsigned int uint32_t;
 #if !defined(SYS_TASKLIST)
 #define SYS_TASKLIST 158
 #endif
+/* 1.2/5.2/3D yeni syscall numaraları */
+#define SYS_SB_DENY 164
+#define SYS_SB_ON 165
+#define SYS_VOPEN   172
+#define SYS_VREAD   173
+#define SYS_VWRITE  174
+#define SYS_VCLOSE  175
+#define SYS_VMKDIR  176
+#define SYS_VUNLINK 177
+#define SYS_VRMDIR  178
+#define SYS_VLIST   179
+#define SYS_VSTAT   180
+#define SYS_VMOUNT  181
+#define SYS_VUMOUNT 182
+#define SYS_MNTNS_UNSHARE 183
+#define SYS_SOCKET  184
+#define SYS_BIND    185
+#define SYS_LISTEN  186
+#define SYS_ACCEPT  187
+#define SYS_CONNECT 188
+#define SYS_SEND    189
+#define SYS_RECV    190
+#define SYS_MPROTECT 191
+#define SYS_SECCOMP_SET 192
+#define SYS_SECCOMP_ON 193
+#define SYS_SECCOMP_MAP_CREATE 206
+#define SYS_SECCOMP_MAP_SET 207
+#define SYS_SECCOMP_MAP_GET 208
+#define SYS_LSM_TRANS_RULE 209
+#define SYS_LSM_TRANS_APPLY 210
+#define SYS_LSM_MLS_SET 211
+#define SYS_LSM_MLS_PATH 212
+#define SYS_SECCOMP_EVENT_GET 213
+#define SYS_VACL_SET 214
+#define SYS_VACL_GET 215
+#define SYS_SECCOMP_SUPERVISOR 216
+#define SYS_SECCOMP_EVENT_WAIT 217
+#define SYS_SECCOMP_EVENT_REPLY 218
+#define SYS_SECCOMP_ATTACH 219
+#define SYS_SECCOMP_EVENT_CANCEL 220
+#define SYS_PTRACE_GETREGS 221
+#define SYS_PTRACE_SETREGS 222
+#define SYS_PTRACE_PEEKDATA 223
+#define SYS_PTRACE_POKEDATA 224
+#define SYS_PTRACE_SINGLESTEP 225
+#define SYS_PTRACE_PEEKUSER 226
+#define SYS_PTRACE_POKEUSER 227
+#define SYS_VXATTR_SET 228
+#define SYS_VXATTR_GET 229
+#define SYS_VXATTR_LIST 230
+#define SYS_VXATTR_REMOVE 231
+#define SYS_VACL_DEF_SET 232
+#define SYS_VACL_DEF_GET 233
+#define SYS_LSM_MLS_RANGE_PATH 234
+#define SYS_LSM_MLS_RANGE_SET 235
+#define SYS_LSM_MLS_RANGE_GET 236
+#define SYS_LSM_TE_RULE 237
+#define SYS_LSM_PATH_TYPE 238
+#define SYS_LSM_PROFILE_MODE 239
+#define LSM_MLS_PACK_LO(ll,hl,lc) (((ll)&0xFu)|(((hl)&0xFu)<<4)|(((lc)&0xFFFFu)<<8))
+#define LSM_MLS_PACK_HI(hc) ((hc)&0xFFFFu)
+#define LSM_MLS_LL(lo) ((lo)&0xFu)
+#define LSM_MLS_HL(lo) (((lo)>>4)&0xFu)
+#define LSM_MLS_LC(lo) (((lo)>>8)&0xFFFFu)
+struct up_vxattr_arg { uint32_t p; uint32_t n; };
+#define SECCOMP_EVENT_SINGLESTEP 0xFFFFFFFEu
+#define SECCOMP_EVENT_DRBREAK 0xFFFFFFFDu
+/* 3F++++++: PTRACE_PEEKUSER/POKEUSER kullanici alani ofsetleri */
+#define PT_USER_DR0 0
+#define PT_USER_DR1 4
+#define PT_USER_DR2 8
+#define PT_USER_DR3 12
+#define PT_USER_DR6 24
+#define PT_USER_DR7 28
+#define PT_USER_EFLAGS 32
+#define PT_USER_EAX 36
+#define PT_USER_EBX 40
+#define PT_USER_ECX 44
+#define PT_USER_EDX 48
+#define PT_USER_ESI 52
+#define PT_USER_EDI 56
+#define PT_USER_EBP 60
+#define PT_USER_ESP 64
+#define PT_USER_EIP 68
+#define SECCOMP_SUPER_ALLOW 0
+#define SECCOMP_SUPER_ERRNO 1
+#define SECCOMP_SUPER_RETVAL 2
+#define ACL_USER_OBJ  0x01u
+#define ACL_USER      0x02u
+#define ACL_GROUP_OBJ 0x04u
+#define ACL_GROUP     0x08u
+#define ACL_MASK      0x10u
+#define ACL_OTHER     0x20u
+struct up_acl_entry { uint32_t tag; uint32_t id; uint32_t perm; };
+#define SYS_LSM_RULE 195
+#define SYS_LSM_CLEAR 196
+#define SYS_LSM_TASK_RULE 203
+#define SYS_LSM_LABEL 204
+#define SYS_LSM_CONTEXT 205
 #define SYS_GETGROUPS 159
 #define SYS_SETGROUPS 160
 #define SYS_CAPGET 161
@@ -66,10 +165,43 @@ typedef unsigned int uint32_t;
 #include "libcharos.h"
 #define PROT_READ 1
 #define PROT_WRITE 2
+#define PROT_EXEC 4
 #define MAP_PRIVATE 0x02
 #define MAP_SHARED 0x01
 #define MAP_ANONYMOUS 0x20
 #define O_CREATE 4
+/* 3F: seccomp-BPF benzeri talimat (kernel include/process/seccomp.h ile aynı) */
+struct up_sc_insn { unsigned short code; unsigned char jt, jf; unsigned int k; } __attribute__((packed));
+struct up_sc_event { uint32_t kind, nr, args[3], pid; };
+struct up_super_event { uint32_t id, kind, nr, args[3], pid; };
+struct up_pt_regs {
+    uint32_t ds;
+    uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;
+    uint32_t int_no, err_code;
+    uint32_t eip, cs, eflags, useresp, ss;
+};
+#define SC_LD_NR    0x20u
+#define SC_LD_ARG0  0x21u
+#define SC_LD_ABS   0x50u
+#define SC_LDX_IMM  0x51u
+#define SC_LD_IND   0x52u
+#define SC_JMP_EQ   0x30u
+#define SC_JMP_GT   0x32u
+#define SC_LDX_MEM 0x56u
+#define SC_ALU_ADD 0x59u
+#define SC_MAP_LOOKUP 0x70u
+#define SC_MAP_UPDATE 0x71u
+#define SC_JMP_GE   0x33u
+#define SC_RET      0x06u
+#define SC_ALLOW    0u
+#define SC_DENY     1u
+#define SC_KILL     2u
+#define SC_NOTIFY   3u
+#define SC_TRACE    4u
+#define LSM_OP_READ   1u
+#define LSM_OP_WRITE  2u
+#define LSM_OP_EXEC   4u
+#define LSM_OP_CREATE 8u
 
 /* TCP (10A/11A) basit test */
 extern void tcp_client_connect(const char* ip, int port);
@@ -106,8 +238,21 @@ void up_putdec(uint32_t v) {
     while (i) syscall(SYS_WRITE, 1, (uint32_t)&buf[--i], 1);
 }
 
+/* 3F++++++: DR0 execute breakpoint hedefi (userprog sabit adreste) */
+static volatile uint32_t up_dr_hit_flag;
+__attribute__((noinline, used)) static uint32_t up_dr_target(void) {
+    up_dr_hit_flag = 0x5A5Au;
+    return 0x77u;
+}
+
 /* 14E: ebeveyn pid'i (kill izni testi için CoW ile miras) */
 static uint32_t up_mypid;
+
+/* 12G: gerçek sinyal yakalayıcısı. Eskiden handler olarak 0x1000000
+ * (= _start) kullanılıyordu; gerçek teslimde bu programı baştan başlatıyordu.
+ * Normal cdecl fonksiyon: dönüşü sigreturn trampolinine gider (çerçeve). */
+static volatile uint32_t up_sig10_seen;
+static void up_sig10_handler(int sig) { up_sig10_seen = (uint32_t)sig; }
 
 /* 14D: futex rendezvous kelimesi + bekleyen thread */
 static volatile uint32_t futex_word;
@@ -517,15 +662,17 @@ void _start(void) {
 
     up_puts("[12G] signal test...\n");
     {
-        // Direct signal test (no fork, just set handler and check)
-        int ret = syscall(SYS_SIGNAL, 10, (uint32_t)0x1000000, 0); // dummy handler
+        // Direct signal test (no fork): gerçek handler + sigreturn yolu
+        up_sig10_seen = 0;
+        int ret = syscall(SYS_SIGNAL, 10, (uint32_t)up_sig10_handler, 0);
         up_puts(ret==0 ? "  signal set [PASS]\n" : "  signal set [FAIL]\n");
         syscall(SYS_KILL, syscall(SYS_GETPID,0,0,0), 10, 0);
+        up_puts(up_sig10_seen == 10 ? "  handler ran [PASS]\n" : "  handler ran [FAIL]\n");
         up_puts("  kill self done\n");
         // Fork test with signal
         volatile uint32_t c = syscall(SYS_FORK,0,0,0);
         if (*(volatile uint32_t*)&c == 0) {
-            syscall(SYS_SIGNAL, 10, (uint32_t)0x1000000, 0);
+            syscall(SYS_SIGNAL, 10, (uint32_t)up_sig10_handler, 0);
             for(int i=0;i<5;i++) syscall(SYS_YIELD,0,0,0);
             syscall(SYS_EXIT,0,0,0);
         } else {
@@ -900,9 +1047,14 @@ void _start(void) {
         if (!(t1 > 0 && t2 > t1)) ok = 0;
         {
             const char* msg = "14F-USER-LOG";
+            char sb[512];
+            /* Halkada önceki çekirdek izleri (ör. boot selftestlerinin
+             * [VERIFY] kancası) olabilir: yazmadan önce boşalt, sonra
+             * halkanın tamamını okuyacak kadar geniş tampon kullan. */
+            syscall(SYS_SYSLOG, 0, (uint32_t)sb, sizeof(sb));
             if (syscall(SYS_SYSLOG, 1, (uint32_t)msg, 12) != 12) ok = 0;
             else {
-                char sb[64];
+                for (int i = 0; i < 512; i++) sb[i] = 0;
                 uint32_t n = syscall(SYS_SYSLOG, 0, (uint32_t)sb, sizeof(sb));
                 int found = 0;
                 for (uint32_t i = 0; i + 12 <= n && i + 12 <= sizeof(sb); i++) {
@@ -1803,6 +1955,184 @@ n = run_capture("/bin/yok19", 0);
         up_puts(t_ok ? "[20B] pseudo-FS [PASS]\n" : "[20B] pseudo-FS [FAIL]\n");
     }
 
+    /* ============================================================
+     * 1.4: VFS POSIX ACL (syscall 214/215 + VFS izin denetimi)
+     * ============================================================ */
+    up_puts("[1.4] VFS ACL test...\n");
+    {
+        int ok = 1;
+        struct up_acl_entry ent[5];
+        struct up_acl_entry get[8];
+        int fd = lib_vopen("/vfs_acl_f", LIB_O_CREAT | LIB_O_RDWR);
+        if (fd < 0) ok = 0;
+        else {
+            if (lib_vwrite(fd, "acl-ok", 6) != 6) ok = 0;
+            lib_vclose(fd);
+        }
+        if (syscall(SYS_CHMOD, (uint32_t)"/vfs_acl_f", 0600u, 0) != 0) ok = 0;
+        ent[0].tag = ACL_USER_OBJ;  ent[0].id = 0;    ent[0].perm = 6;
+        ent[1].tag = ACL_USER;      ent[1].id = 1000; ent[1].perm = 4;
+        ent[2].tag = ACL_GROUP_OBJ; ent[2].id = 0;    ent[2].perm = 0;
+        ent[3].tag = ACL_MASK;      ent[3].id = 0;    ent[3].perm = 4;
+        ent[4].tag = ACL_OTHER;     ent[4].id = 0;    ent[4].perm = 0;
+        if (syscall(SYS_VACL_SET, (uint32_t)"/vfs_acl_f", (uint32_t)ent, 5) != 0) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_acl_f", (uint32_t)get, 8) != 5) ok = 0;
+        else if (get[1].tag != ACL_USER || get[1].id != 1000 || get[1].perm != 4) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_acl_f", (uint32_t)get, 4) != (uint32_t)-1) ok = 0;
+        if (syscall(SYS_VACL_SET, (uint32_t)"/vfs_acl_f", (uint32_t)ent, 4) != (uint32_t)-1) ok = 0;
+
+        /* cocuk1: uid/gid 1000; ACL ile R serbest, RW ve ACL degistirme red */
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            if (syscall(SYS_SETGID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 11, 0, 0);
+            if (syscall(SYS_SETUID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 12, 0, 0);
+            int rf = lib_vopen("/vfs_acl_f", LIB_O_RDONLY);
+            if (rf < 0) syscall(SYS_EXIT, 13, 0, 0);
+            char rb[16];
+            for (int i = 0; i < 16; i++) rb[i] = 0;
+            if (lib_vread(rf, rb, 6) != 6 || rb[0] != 'a' || rb[5] != 'k')
+                syscall(SYS_EXIT, 14, 0, 0);
+            lib_vclose(rf);
+            if (lib_vopen("/vfs_acl_f", LIB_O_RDWR) >= 0) syscall(SYS_EXIT, 15, 0, 0);
+            if (syscall(SYS_VACL_SET, (uint32_t)"/vfs_acl_f", (uint32_t)ent, 5) != (uint32_t)-1)
+                syscall(SYS_EXIT, 16, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+
+        /* ACL guncelle: uid 1000 artik RW (mask=6) */
+        ent[1].perm = 6; ent[3].perm = 6;
+        if (syscall(SYS_VACL_SET, (uint32_t)"/vfs_acl_f", (uint32_t)ent, 5) != 0) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_acl_f", (uint32_t)get, 8) != 5 ||
+            get[1].perm != 6 || get[3].perm != 6) ok = 0;
+
+        /* cocuk2: uid/gid 1000; RW serbest, dosyaya yazabilir */
+        c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            if (syscall(SYS_SETGID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 21, 0, 0);
+            if (syscall(SYS_SETUID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 22, 0, 0);
+            int wf = lib_vopen("/vfs_acl_f", LIB_O_RDWR);
+            if (wf < 0) syscall(SYS_EXIT, 23, 0, 0);
+            if (lib_vwrite(wf, "ACL-OK", 6) != 6) syscall(SYS_EXIT, 24, 0, 0);
+            lib_vclose(wf);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+        {
+            char rb[16];
+            for (int i = 0; i < 16; i++) rb[i] = 0;
+            int rf = lib_vopen("/vfs_acl_f", LIB_O_RDONLY);
+            if (rf < 0) ok = 0;
+            else {
+                if (lib_vread(rf, rb, 6) != 6 || rb[0] != 'A' || rb[5] != 'K') ok = 0;
+                lib_vclose(rf);
+            }
+        }
+
+        /* cocuk3: eslesmeyen uid 3001 -> diger=0 nedeniyle R/ACL_GET red */
+        c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            if (syscall(SYS_SETGID, 3001, 0, 0) != 3001) syscall(SYS_EXIT, 31, 0, 0);
+            if (syscall(SYS_SETUID, 3001, 0, 0) != 3001) syscall(SYS_EXIT, 32, 0, 0);
+            if (lib_vopen("/vfs_acl_f", LIB_O_RDONLY) >= 0) syscall(SYS_EXIT, 33, 0, 0);
+            if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_acl_f", (uint32_t)get, 8) != (uint32_t)-1)
+                syscall(SYS_EXIT, 34, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+
+        if (syscall(SYS_VACL_SET, (uint32_t)"/vfs_acl_f", 0, 0) != 0) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_acl_f", (uint32_t)get, 8) != 0) ok = 0;
+
+        /* 1.4b: diskfs /disk uzerinde kalici ACL callback + izin denetimi */
+        fd = lib_vopen("/disk/vfs_acl_d", LIB_O_CREAT | LIB_O_RDWR);
+        if (fd < 0) ok = 0;
+        else {
+            if (lib_vwrite(fd, "disk", 4) != 4) ok = 0;
+            lib_vclose(fd);
+        }
+        ent[1].perm = 4; ent[3].perm = 4;
+        if (syscall(SYS_VACL_SET, (uint32_t)"/disk/vfs_acl_d", (uint32_t)ent, 5) != 0) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/disk/vfs_acl_d", (uint32_t)get, 8) != 5) ok = 0;
+        else if (get[1].tag != ACL_USER || get[1].id != 1000 || get[1].perm != 4) ok = 0;
+        c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            if (syscall(SYS_SETGID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 41, 0, 0);
+            if (syscall(SYS_SETUID, 1000, 0, 0) != 1000) syscall(SYS_EXIT, 42, 0, 0);
+            int rf = lib_vopen("/disk/vfs_acl_d", LIB_O_RDONLY);
+            if (rf < 0) syscall(SYS_EXIT, 43, 0, 0);
+            char rb[16];
+            for (int i = 0; i < 16; i++) rb[i] = 0;
+            if (lib_vread(rf, rb, 4) != 4 || rb[0] != 'd' || rb[3] != 'k')
+                syscall(SYS_EXIT, 44, 0, 0);
+            lib_vclose(rf);
+            if (lib_vopen("/disk/vfs_acl_d", LIB_O_RDWR) >= 0) syscall(SYS_EXIT, 45, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+        if (syscall(SYS_VACL_SET, (uint32_t)"/disk/vfs_acl_d", 0, 0) != 0) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/disk/vfs_acl_d", (uint32_t)get, 8) != 0) ok = 0;
+        up_puts(ok ? "[1.4] VFS ACL [PASS]\n" : "[1.4] VFS ACL [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 1.4c: VFS xattr + default ACL + kalitim
+     * ============================================================ */
+    up_puts("[1.4c] VFS xattr/default ACL test...\n");
+    {
+        int ok = 1;
+        int xfd = lib_vopen("/vfs_xattr_f", LIB_O_CREAT | LIB_O_RDWR);
+        if (xfd < 0) ok = 0; else lib_vclose(xfd);
+        struct up_vxattr_arg xa;
+        xa.p = (uint32_t)"deger"; xa.n = 5;
+        if (syscall(SYS_VXATTR_SET, (uint32_t)"/vfs_xattr_f",
+                    (uint32_t)"user.test", (uint32_t)&xa) != 0) ok = 0;
+        char xbuf[32]; for (int i = 0; i < 32; i++) xbuf[i] = 0;
+        xa.p = (uint32_t)xbuf; xa.n = sizeof(xbuf);
+        if (syscall(SYS_VXATTR_GET, (uint32_t)"/vfs_xattr_f",
+                    (uint32_t)"user.test", (uint32_t)&xa) != 5) ok = 0;
+        else if (xbuf[0] != 'd' || xbuf[4] != 'r') ok = 0;
+        char xl[128]; for (int i = 0; i < 128; i++) xl[i] = 0;
+        if (syscall(SYS_VXATTR_LIST, (uint32_t)"/vfs_xattr_f",
+                    (uint32_t)xl, sizeof(xl)) < 10) ok = 0;
+        if (syscall(SYS_VXATTR_REMOVE, (uint32_t)"/vfs_xattr_f",
+                    (uint32_t)"user.test", 0) != 0) ok = 0;
+        xa.p = (uint32_t)xbuf; xa.n = sizeof(xbuf);
+        if (syscall(SYS_VXATTR_GET, (uint32_t)"/vfs_xattr_f",
+                    (uint32_t)"user.test", (uint32_t)&xa) != (uint32_t)-1) ok = 0;
+        /* default ACL + kalitim */
+        struct up_acl_entry def[5];
+        struct up_acl_entry dgot[8];
+        def[0].tag = ACL_USER_OBJ;  def[0].id = 0;    def[0].perm = 7;
+        def[1].tag = ACL_USER;      def[1].id = 1000; def[1].perm = 6;
+        def[2].tag = ACL_GROUP_OBJ; def[2].id = 0;    def[2].perm = 0;
+        def[3].tag = ACL_MASK;      def[3].id = 0;    def[3].perm = 7;
+        def[4].tag = ACL_OTHER;     def[4].id = 0;    def[4].perm = 4;
+        if (syscall(SYS_VMKDIR, (uint32_t)"/vfs_defd", 0755, 0) != 0) ok = 0;
+        if (syscall(SYS_VACL_DEF_SET, (uint32_t)"/vfs_defd", (uint32_t)def, 5) != 0) ok = 0;
+        if (syscall(SYS_VACL_DEF_GET, (uint32_t)"/vfs_defd", (uint32_t)dgot, 8) != 5) ok = 0;
+        else if (dgot[1].tag != ACL_USER || dgot[1].id != 1000 || dgot[1].perm != 6) ok = 0;
+        int cfd = lib_vopen("/vfs_defd/child", LIB_O_CREAT | LIB_O_RDWR);
+        if (cfd < 0) ok = 0; else lib_vclose(cfd);
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_defd/child", (uint32_t)dgot, 8) != 5) ok = 0;
+        else if (dgot[1].tag != ACL_USER || dgot[1].id != 1000) ok = 0;
+        if (syscall(SYS_VMKDIR, (uint32_t)"/vfs_defd/sub", 0755, 0) != 0) ok = 0;
+        if (syscall(SYS_VACL_DEF_GET, (uint32_t)"/vfs_defd/sub", (uint32_t)dgot, 8) != 5) ok = 0;
+        if (syscall(SYS_VACL_GET, (uint32_t)"/vfs_defd/sub", (uint32_t)dgot, 8) != 5) ok = 0;
+        if (syscall(SYS_VACL_DEF_SET, (uint32_t)"/vfs_defd", 0, 0) != 0) ok = 0;
+        if (syscall(SYS_VACL_DEF_GET, (uint32_t)"/vfs_defd", (uint32_t)dgot, 8) != 0) ok = 0;
+        up_puts(ok ? "[1.4c] VFS xattr/default ACL/inheritance [PASS]\n"
+                   : "[1.4c] VFS xattr/default ACL/inheritance [FAIL]\n");
+    }
+
     /* 20C: ek gruplar (setgroups) + capability bitmask (capget/capset) */
     up_puts("[20C] groups/caps...\n");
     {
@@ -1909,6 +2239,1336 @@ n = run_capture("/bin/yok19", 0);
      * tetikler (serial'da [VTSWITCH] log'u görülür). Headless doğrulama. */
     sh_run_script("desktop\nexit\n");
     sh_run_script("console\nexit\n");
+
+
+    /* 3A: kullanıcı alanı stack canary (libcharos/userprog SSP) */
+    up_puts("[3A] user stack canary test...\n");
+    up_puts(lib_sec_canary_ok() ? "[3A] user stack canary [PASS]\n"
+                                 : "[3A] user stack canary [FAIL]\n");
+
+    /* ============================================================
+     * 3D: seccomp-benzeri görev sandbox'ı (fork'lu çocukta zorla)
+     * ============================================================ */
+    up_puts("[3D] seccomp sandbox test...\n");
+    {
+        int ok = 1;
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            /* çocuk: GETPID'i engelle ve zorlamayı aç (geri dönüşsüz) */
+            if (syscall(SYS_SB_DENY, SYS_GETPID, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_SB_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 4, 0, 0);
+            uint32_t r = syscall(SYS_GETPID, 0, 0, 0);
+            if (r != (uint32_t)-1) syscall(SYS_EXIT, 5, 0, 0);
+            /* diğer syscall'lar (ör. GETTICKS) serbest kalmalı */
+            (void)syscall(SYS_GETTICKS, 0, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c) ok = 0;
+            if (st != 0) ok = 0;
+            /* ebeveyn etkilenmemeli */
+            if (syscall(SYS_GETPID, 0, 0, 0) == (uint32_t)-1) ok = 0;
+        }
+        up_puts(ok ? "[3D] seccomp sandbox [PASS]\n" : "[3D] seccomp sandbox [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 1.2: VFS syscall'ları + diskfs adaptörü + mount namespace
+     * ============================================================ */
+    up_puts("[1.2] VFS + mount namespace test...\n");
+    {
+        int ok = 1;
+        char vb[128];
+        struct lib_vstat vst;
+        /* diskfs VFS mount'u (/disk) açılışta yapıldı mı? */
+        int f = lib_vopen("/disk/vfs_test.txt", LIB_O_CREAT | LIB_O_RDWR);
+        if (f < 0) ok = 0;
+        else {
+            if (lib_vwrite(f, "vfs-data", 8) != 8) ok = 0;
+            lib_vclose(f);
+            f = lib_vopen("/disk/vfs_test.txt", LIB_O_RDONLY);
+            if (f < 0) ok = 0;
+            else {
+                for (int i = 0; i < 64; i++) vb[i] = 0;
+                int n = lib_vread(f, vb, 64);
+                if (n != 8 || vb[0] != 'v' || vb[7] != 'a') ok = 0;
+                lib_vclose(f);
+            }
+        }
+        if (lib_vstat("/disk/vfs_test.txt", &vst) != 0 || vst.size != 8) ok = 0;
+        if (lib_vmkdir("/disk/vd", 0755) != 0) ok = 0;
+        if (lib_vstat("/disk/vd", &vst) != 0 || !(vst.mode & 0x4000)) ok = 0;
+        if (lib_vlist("/disk", vb, sizeof(vb)) <= 0 || !up_contains(vb, "vfs_test.txt")) ok = 0;
+        if (lib_vrmdir("/disk/vd") != 0) ok = 0;
+
+        /* chFS kökü de VFS üzerinden erişilebilir ("/") */
+        int cf = lib_vopen("/vfs_chfs.txt", LIB_O_CREAT | LIB_O_RDWR);
+        if (cf < 0) ok = 0;
+        else {
+            if (lib_vwrite(cf, "chfs-vfs", 8) != 8) ok = 0;
+            lib_vclose(cf);
+            cf = lib_vopen("/vfs_chfs.txt", LIB_O_RDONLY);
+            if (cf < 0) ok = 0;
+            else {
+                for (int i = 0; i < 64; i++) vb[i] = 0;
+                if (lib_vread(cf, vb, 64) != 8 || !up_contains(vb, "chfs-vfs")) ok = 0;
+                lib_vclose(cf);
+            }
+        }
+
+        /* mount namespace izolasyonu: çocuk unshare + umount /disk;
+         * ebeveynde /disk hâlâ görünür. */
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            int ns = lib_mntns_unshare();
+            if (ns <= 0) syscall(SYS_EXIT, 2, 0, 0);
+            if (lib_vumount("/disk") != 0) syscall(SYS_EXIT, 3, 0, 0);
+            if (lib_vopen("/disk/vfs_test.txt", LIB_O_RDONLY) >= 0)
+                syscall(SYS_EXIT, 4, 0, 0); /* çocukta görünmemeli */
+            if (lib_vmount("/disk", 1) != 0) syscall(SYS_EXIT, 5, 0, 0);
+            int rf = lib_vopen("/disk/vfs_test.txt", LIB_O_RDONLY);
+            if (rf < 0) syscall(SYS_EXIT, 6, 0, 0);
+            if (lib_vread(rf, vb, 64) != 8) syscall(SYS_EXIT, 7, 0, 0);
+            lib_vclose(rf);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c) ok = 0;
+            if (st != 0) ok = 0;
+            /* ebeveynde /disk hâlâ mount (namespace izolasyonu) */
+            int pf = lib_vopen("/disk/vfs_test.txt", LIB_O_RDONLY);
+            if (pf < 0) ok = 0;
+            else lib_vclose(pf);
+        }
+        up_puts(ok ? "[1.2] VFS + mount ns [PASS]\n" : "[1.2] VFS + mount ns [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2: BSD soket API (loopback listen/accept/connect/send/recv)
+     * ============================================================ */
+    up_puts("[5.2] socket API test...\n");
+    {
+        int ok = 1;
+        int srv = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (srv < 0) ok = 0;
+        if (srv >= 0 && lib_bind(srv, 8080, 0) != 0) ok = 0;
+        if (srv >= 0 && lib_listen(srv, 2) != 0) ok = 0;
+        int cli = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (cli < 0) ok = 0;
+        if (cli >= 0 && lib_connect(cli, LIB_IP_LOOPBACK, 8080) != 0) ok = 0;
+        int acc = (srv >= 0) ? lib_accept(srv) : -1;
+        if (acc < 0) ok = 0;
+        if (cli >= 0 && lib_send(cli, "socket-ok", 9) != 9) ok = 0;
+        char sb[32];
+        for (int i = 0; i < 32; i++) sb[i] = 0;
+        if (acc >= 0 && lib_recv(acc, sb, 31) != 9) ok = 0;
+        if (!up_contains(sb, "socket-ok")) ok = 0;
+        if (acc >= 0 && lib_send(acc, "reply", 5) != 5) ok = 0;
+        for (int i = 0; i < 32; i++) sb[i] = 0;
+        if (cli >= 0 && lib_recv(cli, sb, 31) != 5) ok = 0;
+        if (!up_contains(sb, "reply")) ok = 0;
+        if (acc >= 0) lib_close(acc);
+        if (cli >= 0) lib_close(cli);
+        if (srv >= 0) lib_close(srv);
+        up_puts(ok ? "[5.2] socket API [PASS]\n" : "[5.2] socket API [FAIL]\n");
+    }
+
+
+    /* ============================================================
+     * 5.2c: soket poll/select + nonblocking accept + FIN/EOF
+     * ============================================================ */
+    up_puts("[5.2c] socket poll/select/FIN test...\n");
+    {
+        int ok = 1;
+        int srv = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (srv < 0 || lib_bind(srv, 8085, 0) != 0 || lib_listen(srv, 2) != 0) ok = 0;
+        struct lib_pollfd pf;
+        pf.fd = srv; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 0 || pf.revents != 0) ok = 0;
+        if (lib_accept(srv) != -1) ok = 0; /* nonblocking: hemen -1 */
+        int cli = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (cli < 0 || lib_connect(cli, LIB_IP_LOOPBACK, 8085) != 0) ok = 0;
+        pf.fd = srv; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+        int acc = lib_accept(srv);
+        if (acc < 0) ok = 0;
+        /* select: veri yokken acc okunabilir degil */
+        struct lib_fdset fs;
+        fs.rmask = 1u << acc; fs.wmask = 0;
+        if (lib_select(acc + 1, &fs, 0) != 0 || (fs.rmask & (1u << acc))) ok = 0;
+        /* acc yazilabilir */
+        pf.fd = acc; pf.events = LIB_POLLOUT; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLOUT)) ok = 0;
+        /* cli send -> acc okunabilir (select + poll) */
+        if (lib_send(cli, "poll-ok", 7) != 7) ok = 0;
+        fs.rmask = 1u << acc; fs.wmask = 0;
+        if (lib_select(acc + 1, &fs, 0) != 1 || !(fs.rmask & (1u << acc))) ok = 0;
+        pf.fd = acc; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+        char pb[16];
+        for (int i = 0; i < 16; i++) pb[i] = 0;
+        if (lib_recv(acc, pb, 15) != 7 || !up_contains(pb, "poll-ok")) ok = 0;
+        /* tuketildi: POLLIN yok, POLLOUT var */
+        pf.fd = acc; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 0) ok = 0;
+        /* peer kapat -> CLOSE_WAIT/HUP + recv EOF(0) */
+        lib_close(cli);
+        pf.fd = acc; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLHUP)) ok = 0;
+        if (lib_recv(acc, pb, 15) != 0) ok = 0;
+        /* gecersiz fd -> POLLNVAL */
+        pf.fd = 15; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLNVAL)) ok = 0;
+        lib_close(acc);
+        lib_close(srv);
+
+        /* bloklayan poll: cocuk 2 tick sonra baglanir, ebeveyn timeout=500ms bekler */
+        int srv2 = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (srv2 < 0 || lib_bind(srv2, 8086, 0) != 0 || lib_listen(srv2, 2) != 0) ok = 0;
+        volatile uint32_t pc = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&pc == 0) {
+            syscall(SYS_NANOSLEEP, 2, 0, 0);
+            int c2 = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+            int r2 = (c2 >= 0) ? lib_connect(c2, LIB_IP_LOOPBACK, 8086) : -1;
+            if (c2 >= 0) lib_close(c2);
+            syscall(SYS_EXIT, r2 == 0 ? 0 : 1, 0, 0);
+        } else {
+            pf.fd = srv2; pf.events = LIB_POLLIN; pf.revents = 0;
+            if (lib_poll(&pf, 1, 500) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+            int a2 = lib_accept(srv2);
+            if (a2 < 0) ok = 0;
+            if (a2 >= 0) lib_close(a2);
+            int st2 = -1;
+            if (syscall(SYS_WAITPID, pc, (uint32_t)&st2, 0) != (int)pc || st2 != 0) ok = 0;
+        }
+        lib_close(srv2);
+        up_puts(ok ? "[5.2c] socket poll/select/FIN [PASS]\n" : "[5.2c] socket poll/select/FIN [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2e: nonblocking connect/recv, UDP syscall, poll EINTR
+     * ============================================================ */
+    up_puts("[5.2e] socket nonblock/UDP/EINTR test...\n");
+    {
+        int ok = 1;
+        /* 1) nonblocking recv EAGAIN + blocking recv */
+        int srv = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (srv < 0 || lib_bind(srv, 8087, 0) != 0 || lib_listen(srv, 2) != 0) ok = 0;
+        int cli = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (cli < 0 || lib_fcntl(cli, 0, 0) != 0) ok = 0;
+        if (lib_fcntl(cli, 1, LIB_O_NONBLOCK) != 0) ok = 0;
+        if (lib_fcntl(cli, 0, 0) != LIB_O_NONBLOCK) ok = 0;
+        if (cli >= 0 && lib_connect(cli, LIB_IP_LOOPBACK, 8087) != 0) ok = 0;
+        int acc = (srv >= 0) ? lib_accept(srv) : -1;
+        if (acc < 0) ok = 0;
+        char nb[32];
+        for (int i = 0; i < 32; i++) nb[i] = 0;
+        if (lib_recv(cli, nb, 16) != LIB_SOCK_EAGAIN) ok = 0;
+        if (lib_send(acc, "nb", 2) != 2) ok = 0;
+        for (int i = 0; i < 32; i++) nb[i] = 0;
+        if (lib_recv(cli, nb, 16) != 2 || !up_contains(nb, "nb")) ok = 0;
+        if (lib_fcntl(cli, 1, 0) != 0) ok = 0;
+        /* blocking recv: cocuk 2 tick sonra gonderir */
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            syscall(SYS_NANOSLEEP, 2, 0, 0);
+            lib_send(acc, "blk", 3);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            for (int i = 0; i < 32; i++) nb[i] = 0;
+            if (lib_recv(cli, nb, 16) != 3 || !up_contains(nb, "blk")) ok = 0;
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+        if (acc >= 0) lib_close(acc);
+        if (cli >= 0) lib_close(cli);
+        if (srv >= 0) lib_close(srv);
+
+        /* 2) nonblocking TCP connect -> EINPROGRESS */
+        int tnb = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+        if (tnb < 0 || lib_fcntl(tnb, 1, LIB_O_NONBLOCK) != 0) ok = 0;
+        int cr = (tnb >= 0) ? lib_connect(tnb, 0x0A000202u, 80) : -1;
+        if (cr != LIB_SOCK_EINPROGRESS) ok = 0;
+        if (tnb >= 0) lib_close(tnb);
+
+        /* 3) UDP SOCK_DGRAM syscall arayuzu (loopback) */
+        int us = lib_socket(LIB_AF_INET, LIB_SOCK_DGRAM, 0);
+        int uc = lib_socket(LIB_AF_INET, LIB_SOCK_DGRAM, 0);
+        if (us < 0 || uc < 0) ok = 0;
+        if (us >= 0 && (lib_bind(us, 9001, 0) != 0)) ok = 0;
+        if (uc >= 0 && (lib_bind(uc, 9002, 0) != 0)) ok = 0;
+        if (uc >= 0 && lib_connect(uc, LIB_IP_LOOPBACK, 9001) != 0) ok = 0;
+        if (uc >= 0 && lib_fcntl(uc, 1, LIB_O_NONBLOCK) != 0) ok = 0;
+        for (int i = 0; i < 32; i++) nb[i] = 0;
+        if (uc >= 0 && lib_recv(uc, nb, 16) != LIB_SOCK_EAGAIN) ok = 0;
+        if (uc >= 0 && lib_send(uc, "udp-ok", 6) != 6) ok = 0;
+        struct lib_pollfd pf;
+        pf.fd = us; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+        for (int i = 0; i < 32; i++) nb[i] = 0;
+        if (us >= 0 && (lib_recv(us, nb, 16) != 6 || !up_contains(nb, "udp-ok"))) ok = 0;
+        if (us >= 0) lib_close(us);
+        if (uc >= 0) lib_close(uc);
+
+        /* 4) poll EINTR: cocuk SIGUSR1 gonderir, poll -1 doner */
+        up_sig10_seen = 0;
+        if (syscall(SYS_SIGNAL, 10, (uint32_t)up_sig10_handler, 0) != 0) ok = 0;
+        int ps = lib_socket(LIB_AF_INET, LIB_SOCK_DGRAM, 0);
+        if (ps < 0 || lib_bind(ps, 9003, 0) != 0) ok = 0;
+        volatile uint32_t ppid = syscall(SYS_GETPID, 0, 0, 0);
+        volatile uint32_t ce = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&ce == 0) {
+            syscall(SYS_NANOSLEEP, 2, 0, 0);
+            syscall(SYS_KILL, ppid, 10, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            pf.fd = ps; pf.events = LIB_POLLIN; pf.revents = 0;
+            int pr = lib_poll(&pf, 1, 500);
+            if (pr != -1) ok = 0;
+            int st2 = -1;
+            if (syscall(SYS_WAITPID, ce, (uint32_t)&st2, 0) != (int)ce || st2 != 0) ok = 0;
+            if (up_sig10_seen != 10) ok = 0;
+        }
+        if (ps >= 0) lib_close(ps);
+        up_puts(ok ? "[5.2e] socket nonblock/UDP/EINTR [PASS]\n" : "[5.2e] socket nonblock/UDP/EINTR [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2f: UDP sendto/recvfrom (kaynak adres raporu)
+     * ============================================================ */
+    up_puts("[5.2f] UDP sendto/recvfrom test...\n");
+    {
+        int ok = 1;
+        int us = lib_socket(LIB_AF_INET, LIB_SOCK_DGRAM, 0);
+        int uc = lib_socket(LIB_AF_INET, LIB_SOCK_DGRAM, 0);
+        if (us < 0 || uc < 0) ok = 0;
+        if (us >= 0 && lib_bind(us, 9005, 0) != 0) ok = 0;
+        if (uc >= 0 && lib_bind(uc, 9006, 0) != 0) ok = 0;
+        if (uc >= 0 && lib_fcntl(uc, 1, LIB_O_NONBLOCK) != 0) ok = 0;
+        char fb[32];
+        for (int i = 0; i < 32; i++) fb[i] = 0;
+        lib_u32 sip = 0, sport = 0;
+        if (uc >= 0 && lib_recvfrom(uc, fb, 16, &sip, &sport) != LIB_SOCK_EAGAIN) ok = 0;
+        if (uc >= 0 && lib_sendto(uc, "fromto", 6, LIB_IP_LOOPBACK, 9005) != 6) ok = 0;
+        struct lib_pollfd pf;
+        pf.fd = us; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+        for (int i = 0; i < 32; i++) fb[i] = 0;
+        if (us >= 0 && lib_recvfrom(us, fb, 16, &sip, &sport) != 6) ok = 0;
+        if (!up_contains(fb, "fromto")) ok = 0;
+        if (sip != LIB_IP_LOOPBACK || sport != 9006) ok = 0;
+        if (us >= 0) lib_close(us);
+        if (uc >= 0) lib_close(uc);
+        up_puts(ok ? "[5.2f] UDP sendto/recvfrom [PASS]\n" : "[5.2f] UDP sendto/recvfrom [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2g: soket disi fd'ler icin poll/select (pipe)
+     * ============================================================ */
+    up_puts("[5.2g] poll/select non-socket fd test...\n");
+    {
+        int ok = 1;
+        int pp[2];
+        if (syscall(SYS_PIPE, (uint32_t)pp, 0, 0) != 0) ok = 0;
+        struct lib_pollfd pf;
+        pf.fd = pp[0]; pf.events = LIB_POLLIN; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 0 || (pf.revents & LIB_POLLIN)) ok = 0;
+        if (lib_write(pp[1], "P", 1) != 1) ok = 0;
+        pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLIN)) ok = 0;
+        char ch = 0;
+        if (lib_read(pp[0], &ch, 1) != 1 || ch != 'P') ok = 0;
+        /* select ile okuma hazirligi */
+        if (lib_write(pp[1], "Q", 1) != 1) ok = 0;
+        struct lib_fdset fs;
+        fs.rmask = 1u << pp[0]; fs.wmask = 0;
+        if (lib_select(pp[0] + 1, &fs, 0) != 1 || !(fs.rmask & (1u << pp[0]))) ok = 0;
+        if (lib_read(pp[0], &ch, 1) != 1 || ch != 'Q') ok = 0;
+        /* yazma ucu kapaninca okuma ucu POLLHUP */
+        lib_close(pp[1]);
+        pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLHUP)) ok = 0;
+        lib_close(pp[0]);
+        up_puts(ok ? "[5.2g] poll/select non-socket fd [PASS]\n" : "[5.2g] poll/select non-socket fd [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2h: VFS fd (>=32) poll/select64 kapsami
+     * ============================================================ */
+    up_puts("[5.2h] VFS fd poll/select64 test...\n");
+    {
+        int ok = 1;
+        int vf = lib_vopen("/pollvfs.txt", LIB_O_CREAT | LIB_O_RDWR);
+        if (vf < 32) ok = 0;
+        if (vf >= 0 && lib_vwrite(vf, "vfs-poll", 8) != 8) ok = 0;
+        struct lib_pollfd pf;
+        pf.fd = vf; pf.events = LIB_POLLIN | LIB_POLLOUT; pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 ||
+            (pf.revents & (LIB_POLLIN | LIB_POLLOUT)) != (LIB_POLLIN | LIB_POLLOUT)) ok = 0;
+        struct lib_fdset64 fs;
+        fs.rlo = fs.rhi = fs.wlo = fs.whi = 0;
+        if (vf >= 32) fs.rhi = 1u << (vf - 32);
+        int sr = lib_select64(vf + 1, &fs, 0);
+        if (sr != 1 || !(fs.rhi & (1u << (vf - 32)))) ok = 0;
+        if (vf >= 0) lib_vclose(vf);
+        pf.revents = 0;
+        if (lib_poll(&pf, 1, 0) != 1 || !(pf.revents & LIB_POLLNVAL)) ok = 0;
+        up_puts(ok ? "[5.2h] VFS fd poll/select64 [PASS]\n" : "[5.2h] VFS fd poll/select64 [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 5.2b: gerçek ağ üzerinden TCP listen/accept (QEMU hostfwd ile
+     * host'tan 18080 -> guest 8080 bağlantısı; istemci yoksa SKIP)
+     * ============================================================ */
+    up_puts("[5.2] real network TCP accept test...\n");
+    {
+        int ok = 0;
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            int s = lib_socket(LIB_AF_INET, LIB_SOCK_STREAM, 0);
+            if (s < 0) syscall(SYS_EXIT, 2, 0, 0);
+            if (lib_bind(s, 8080, 0) != 0) syscall(SYS_EXIT, 3, 0, 0);
+            if (lib_listen(s, 2) != 0) syscall(SYS_EXIT, 4, 0, 0);
+            int served = 0;
+            for (int i = 0; i < 25; i++) {
+                int a = lib_accept(s);
+                if (a >= 0) {
+                    char req[160];
+                    int n = lib_recv(a, req, 159);
+                    if (n <= 0) {
+                        syscall(SYS_NANOSLEEP, 1, 0, 0);
+                        n = lib_recv(a, req, 159);
+                    }
+                    if (n > 0) {
+                        static const char resp[] =
+                            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPONG";
+                        int wn = lib_send(a, resp, sizeof(resp) - 1);
+                        if (wn > 0) served++;
+                    }
+                    lib_close(a);
+                    syscall(SYS_NANOSLEEP, 1, 0, 0);
+                    continue; /* birden çok bağlantıya hizmet et (bayat + taze) */
+                }
+                syscall(SYS_NANOSLEEP, 1, 0, 0);
+            }
+            lib_close(s);
+            syscall(SYS_EXIT, served > 0 ? 0 : 5, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) == (int)c && st == 0)
+                ok = 1;
+            up_puts(ok ? "[5.2] real network TCP accept [PASS]\n"
+                       : "[5.2] real network TCP accept [SKIP]\n");
+        }
+    }
+
+    /* ============================================================
+     * 3E: PAE + NX + W^X doğrulaması (donanımsal NX)
+     * ============================================================ */
+    up_puts("[3E] PAE NX/W^X test...\n");
+    {
+        int ok = 1;
+        /* W^X: RW+X mmap reddedilmeli */
+        void* bad = lib_mmap(4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                             MAP_PRIVATE | MAP_ANONYMOUS);
+        if (bad != (void*)-1) { ok = 0; lib_munmap(bad, 4096); }
+        /* mprotect: RW sayfaya kod yaz -> RX yap -> calistir (W^X) */
+        unsigned char* mp = (unsigned char*)lib_mmap(4096, PROT_READ | PROT_WRITE,
+                                                     MAP_PRIVATE | MAP_ANONYMOUS);
+        if (mp == (unsigned char*)-1) ok = 0;
+        else {
+            mp[0] = 0xB8; mp[1] = 42; mp[2] = 0; mp[3] = 0;
+            mp[4] = 0; mp[5] = 0xC3;
+            if ((int)syscall(SYS_MPROTECT, (uint32_t)mp, 4096,
+                             PROT_READ | PROT_WRITE | PROT_EXEC) != -1) ok = 0;
+            if (syscall(SYS_MPROTECT, (uint32_t)mp, 4096,
+                        PROT_READ | PROT_EXEC) != 0) ok = 0;
+            else {
+                int (*fn)(void) = (int (*)(void))mp;
+                if (fn() != 42) ok = 0;
+            }
+            lib_munmap(mp, 4096);
+        }
+        /* Stack NX: yığına konan 'mov eax,42; ret' çalıştırılırsa çocuk
+         * 42 ile çıkmalı (NX yok!); NX varsa talimat getirme #PF ile
+         * öldürülür -> parent waitpid status 0 görür. */
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            volatile unsigned char code[8];
+            code[0] = 0xB8; code[1] = 42; code[2] = 0; code[3] = 0;
+            code[4] = 0; code[5] = 0xC3;
+            int (*fn)(void) = (int (*)(void))(uint32_t)code;
+            int r = fn();
+            syscall(SYS_EXIT, (uint32_t)r, 0, 0);
+            for (;;) asm volatile("hlt");
+        } else {
+            int st = -1;
+            int w = (int)syscall(SYS_WAITPID, c, (uint32_t)&st, 0);
+            if (w != (int)c) ok = 0;
+            if (st == 42) ok = 0; /* stack çalıştırılabilir olmuş (NX yok) */
+        }
+        /* Ana binary metin sayfası RO+X: çocuk yazmaya çalışırsa ölmeli;
+         * yazabilirse 42 ile çıkar (W^X ihlali). */
+        if (ok) {
+            volatile uint32_t c2 = syscall(SYS_FORK, 0, 0, 0);
+            if (*(volatile uint32_t*)&c2 == 0) {
+                volatile unsigned char* txt = (volatile unsigned char*)(uint32_t)(void*)&syscall;
+                *txt = (unsigned char)(*txt); /* yazma denemesi (RO ise #PF) */
+                *txt = *txt ^ 0;              /* gerçek store */
+                syscall(SYS_EXIT, 42, 0, 0);
+                for (;;) asm volatile("hlt");
+            } else {
+                int st2 = -1;
+                int w2 = (int)syscall(SYS_WAITPID, c2, (uint32_t)&st2, 0);
+                if (w2 != (int)c2 || st2 == 42) ok = 0;
+            }
+        }
+        up_puts(ok ? "[3E] PAE NX/W^X [PASS]\n" : "[3E] PAE NX/W^X [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 4.0: ELF32 yükleyici — W^X ihlalli (RWX) PT_LOAD reddi
+     * (geçerli ELF yükleme testi 12C exec_test + dinamik kütüphaneler)
+     * ============================================================ */
+    up_puts("[4.0] ELF W^X reject test...\n");
+    {
+        int ok = 1;
+        unsigned char eh[84];
+        for (int i = 0; i < 84; i++) eh[i] = 0;
+        /* ELF32 ehdr */
+        eh[0] = 0x7F; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
+        eh[4] = 1; /* ELFCLASS32 */ eh[5] = 1; /* little */
+        eh[6] = 1; /* EV_CURRENT */
+        eh[16] = 2; /* ET_EXEC */
+        eh[18] = 3; /* EM_386 */
+        eh[20] = 1; /* version */
+        eh[24] = 0x00; eh[25] = 0x00; eh[26] = 0x00; eh[27] = 0x01; /* entry 0x1000000 */
+        eh[28] = 52; /* e_phoff */
+        eh[40] = 52; /* e_ehsize */
+        eh[42] = 32; /* e_phentsize */
+        eh[44] = 1;  /* e_phnum */
+        unsigned char* ph = eh + 52;
+        ph[0] = 1; /* PT_LOAD */
+        /* p_offset=0 (4), p_vaddr=0x1000000 (8), p_paddr=0 (12) */
+        ph[8] = 0x00; ph[9] = 0x00; ph[10] = 0x00; ph[11] = 0x01;
+        /* p_filesz=0 (16) */
+        /* p_memsz=0x1000 (20) */
+        ph[21] = 0x10;
+        /* p_flags=7 (24): PF_R|PF_W|PF_X -> yükleyici reddetmeli */
+        ph[24] = 7;
+        int fd = syscall(SYS_OPEN, (uint32_t)"/bad_elf", O_CREATE, 0);
+        if (fd < 0) ok = 0;
+        else {
+            if (syscall(SYS_WRITE, fd, (uint32_t)eh, 84) != 84) ok = 0;
+            syscall(SYS_CLOSE, fd, 0, 0);
+            syscall(SYS_CHMOD, (uint32_t)"/bad_elf", 0755, 0);
+        }
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            int r = (int)syscall(SYS_EXEC, (uint32_t)"/bad_elf", 0, 0);
+            /* exec basarisiz (-1) donmeli; basarili olsaydi buraya gelmezdi */
+            syscall(SYS_EXIT, (r == -1) ? 0 : 2, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c) ok = 0;
+            if (st != 0) ok = 0;
+        }
+        up_puts(ok ? "[4.0] ELF W^X reject [PASS]\n" : "[4.0] ELF W^X [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 4A: POSIX benzeri libc sarmalayıcıları (open/pipe/fork/wait)
+     * ============================================================ */
+    up_puts("[4A] POSIX libc ABI test...\n");
+    {
+        int ok = 1;
+        int fd = lib_open("/posix_abi.txt", O_CREATE | 3);
+        if (fd < 0) ok = 0;
+        else {
+            if (lib_write(fd, "posix", 5) != 5) ok = 0;
+            lib_close(fd);
+        }
+        fd = lib_open("/posix_abi.txt", 1);
+        if (fd < 0) ok = 0;
+        else {
+            char pb[16];
+            for (int i = 0; i < 16; i++) pb[i] = 0;
+            if (lib_read(fd, pb, 15) != 5 || !up_contains(pb, "posix")) ok = 0;
+            lib_close(fd);
+        }
+        if (lib_getuid() != 0 || lib_getgid() != 0) ok = 0;
+        int pp[2];
+        if (lib_pipe(pp) != 0) ok = 0;
+        else {
+            volatile uint32_t c = lib_fork();
+            if (*(volatile uint32_t*)&c == 0) {
+                lib_close(pp[0]);
+                lib_write(pp[1], "P", 1);
+                lib_close(pp[1]);
+                lib_exit(7);
+            } else {
+                lib_close(pp[1]);
+                char ch = 0;
+                int r = lib_read(pp[0], &ch, 1);
+                lib_close(pp[0]);
+                int st = -1;
+                int w = lib_waitpid((int)c, &st, 0);
+                if (r != 1 || ch != 'P' || w != (int)c || st != 7) ok = 0;
+            }
+        }
+        up_puts(ok ? "[4A] POSIX libc ABI [PASS]\n" : "[4A] POSIX libc [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 3F: seccomp-BPF benzeri program filtresi (syscall_handler)
+     * ============================================================ */
+    up_puts("[3F] seccomp-BPF filter test...\n");
+    {
+        int ok = 1;
+        /* 1) GETPID'i reddeden, gerisini serbest bırakan filtre */
+        struct up_sc_insn p1[4];
+        p1[0].code = SC_LD_NR; p1[0].jt = 0; p1[0].jf = 0; p1[0].k = 0;
+        p1[1].code = SC_JMP_EQ; p1[1].jt = 1; p1[1].jf = 0; p1[1].k = SYS_GETPID;
+        p1[2].code = SC_RET; p1[2].jt = 0; p1[2].jf = 0; p1[2].k = SC_ALLOW;
+        p1[3].code = SC_RET; p1[3].jt = 0; p1[3].jf = 0; p1[3].k = SC_DENY;
+        volatile uint32_t c1 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c1 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p1, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_GETPID, 0, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) == (uint32_t)-1)
+                syscall(SYS_EXIT, 5, 0, 0);
+            /* aktif filtreden sonra tekrar yükleme/etkinleştirme reddedilmeli */
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p1, 4, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 6, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c1, (uint32_t)&st, 0) != (int)c1 || st != 0) ok = 0;
+        }
+        /* 2) Argüman filtresi: NANOSLEEP arg0 > 100 ise DENY */
+        struct up_sc_insn p2[4];
+        p2[0].code = SC_LD_ARG0; p2[0].jt = 0; p2[0].jf = 0; p2[0].k = 0;
+        p2[1].code = SC_JMP_GT; p2[1].jt = 1; p2[1].jf = 0; p2[1].k = 100;
+        p2[2].code = SC_RET; p2[2].jt = 0; p2[2].jf = 0; p2[2].k = SC_ALLOW;
+        p2[3].code = SC_RET; p2[3].jt = 0; p2[3].jf = 0; p2[3].k = SC_DENY;
+        volatile uint32_t c2 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c2 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p2, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_NANOSLEEP, 200, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            /* arg0=0 (SYS_EXIT'te status=0 olacak) <=100 -> ALLOW */
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c2, (uint32_t)&st, 0) != (int)c2 || st != 0) ok = 0;
+        }
+        /* 3) KILL aksiyonu: GETPID çağıran çocuk öldürülür (exit 137) */
+        struct up_sc_insn p3[4];
+        p3[0].code = SC_LD_NR; p3[0].jt = 0; p3[0].jf = 0; p3[0].k = 0;
+        p3[1].code = SC_JMP_EQ; p3[1].jt = 1; p3[1].jf = 0; p3[1].k = SYS_GETPID;
+        p3[2].code = SC_RET; p3[2].jt = 0; p3[2].jf = 0; p3[2].k = SC_ALLOW;
+        p3[3].code = SC_RET; p3[3].jt = 0; p3[3].jf = 0; p3[3].k = SC_KILL;
+        volatile uint32_t c3 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c3 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p3, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            (void)syscall(SYS_GETPID, 0, 0, 0);
+            syscall(SYS_EXIT, 42, 0, 0); /* buraya gelmemeli */
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c3, (uint32_t)&st, 0) != (int)c3) ok = 0;
+            if (st != 137) ok = 0; /* seccomp KILL exit_status=137 */
+        }
+        /* 4) Geçersiz program yükleme reddi */
+        {
+            struct up_sc_insn bad[2];
+            bad[0].code = 0x99; bad[0].jt = 0; bad[0].jf = 0; bad[0].k = 0;
+            bad[1].code = SC_RET; bad[1].jt = 0; bad[1].jf = 0; bad[1].k = SC_ALLOW;
+            volatile uint32_t c4 = syscall(SYS_FORK, 0, 0, 0);
+            if (*(volatile uint32_t*)&c4 == 0) {
+                if (syscall(SYS_SECCOMP_SET, (uint32_t)bad, 2, 0) == (uint32_t)-1)
+                    syscall(SYS_EXIT, 0, 0, 0);
+                syscall(SYS_EXIT, 9, 0, 0);
+            } else {
+                int st = -1;
+                if (syscall(SYS_WAITPID, c4, (uint32_t)&st, 0) != (int)c4 || st != 0) ok = 0;
+            }
+        }
+        /* 5) LD_ABS (seccomp_data[4]=nr) + LDX_IMM/LD_IND (arg0) */
+        struct up_sc_insn p5[5];
+        p5[0].code = SC_LDX_IMM; p5[0].jt = 0; p5[0].jf = 0; p5[0].k = 12; /* args[0] */
+        p5[1].code = SC_LD_IND;  p5[1].jt = 0; p5[1].jf = 0; p5[1].k = 0;
+        p5[2].code = SC_JMP_GT;  p5[2].jt = 1; p5[2].jf = 0; p5[2].k = 100;
+        p5[3].code = SC_RET;     p5[3].jt = 0; p5[3].jf = 0; p5[3].k = SC_ALLOW;
+        p5[4].code = SC_RET;     p5[4].jt = 0; p5[4].jf = 0; p5[4].k = SC_DENY;
+        volatile uint32_t c5 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c5 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p5, 5, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_NANOSLEEP, 200, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c5, (uint32_t)&st, 0) != (int)c5 || st != 0) ok = 0;
+        }
+        /* 6) LD_ABS nr=4 testi: GETPID DENY */
+        struct up_sc_insn p6[4];
+        p6[0].code = SC_LD_ABS; p6[0].jt = 0; p6[0].jf = 0; p6[0].k = 4;
+        p6[1].code = SC_JMP_EQ; p6[1].jt = 1; p6[1].jf = 0; p6[1].k = SYS_GETPID;
+        p6[2].code = SC_RET; p6[2].jt = 0; p6[2].jf = 0; p6[2].k = SC_ALLOW;
+        p6[3].code = SC_RET; p6[3].jt = 0; p6[3].jf = 0; p6[3].k = SC_DENY;
+        volatile uint32_t c6 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c6 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p6, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_GETPID, 0, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c6, (uint32_t)&st, 0) != (int)c6 || st != 0) ok = 0;
+        }
+        up_puts(ok ? "[3F] seccomp-BPF filter [PASS]\n" : "[3F] seccomp-BPF filter [FAIL]\n");
+        /* 7) 3F+++: stateful seccomp map syscall'lari + map opcode'lari */
+        int mok = 1;
+        int mid = (int)syscall(SYS_SECCOMP_MAP_CREATE, 0, 4, 0); /* array max4 */
+        if (mid < 0) mok = 0;
+        if (mok) {
+            if (syscall(SYS_SECCOMP_MAP_SET, (uint32_t)mid, 3, 77) != 0) mok = 0;
+            uint32_t gv = 0;
+            if (syscall(SYS_SECCOMP_MAP_GET, (uint32_t)mid, 3, (uint32_t)&gv) != 0 || gv != 77)
+                mok = 0;
+            if (syscall(SYS_SECCOMP_MAP_GET, (uint32_t)mid, 9, (uint32_t)&gv) != (uint32_t)-1)
+                mok = 0;
+            if (syscall(SYS_SECCOMP_MAP_SET, (uint32_t)mid, 9, 1) != (uint32_t)-1) mok = 0;
+            if (syscall(SYS_SECCOMP_MAP_SET, (uint32_t)mid, 0, 0) != 0) mok = 0;
+        }
+        struct up_sc_insn p7[11];
+        for (int i = 0; i < 11; i++) { p7[i].code = 0; p7[i].jt = 0; p7[i].jf = 0; p7[i].k = 0; }
+        p7[0].code = SC_LD_NR;
+        p7[1].code = SC_JMP_EQ; p7[1].jt = 2; p7[1].jf = 0; p7[1].k = SYS_GETTICKS;
+        p7[2].code = SC_RET; p7[2].k = SC_ALLOW;
+        p7[3].code = SC_RET; p7[3].k = SC_ALLOW;
+        p7[4].code = SC_LDX_IMM; p7[4].k = 0;
+        p7[5].code = SC_MAP_LOOKUP; p7[5].k = (uint32_t)mid;
+        p7[6].code = SC_ALU_ADD; p7[6].k = 1;
+        p7[7].code = SC_MAP_UPDATE; p7[7].k = (uint32_t)mid;
+        p7[8].code = SC_JMP_GE; p7[8].jt = 0; p7[8].jf = 1; p7[8].k = 3;
+        p7[9].code = SC_RET; p7[9].k = SC_DENY;
+        p7[10].code = SC_RET; p7[10].k = SC_ALLOW;
+        volatile uint32_t c7 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c7 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p7, 11, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) == (uint32_t)-1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) == (uint32_t)-1)
+                syscall(SYS_EXIT, 5, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 6, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) != (uint32_t)-1)
+                syscall(SYS_EXIT, 7, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c7, (uint32_t)&st, 0) != (int)c7 || st != 0) mok = 0;
+        }
+        if (mok) {
+            uint32_t gv = 0;
+            if (syscall(SYS_SECCOMP_MAP_GET, (uint32_t)mid, 0, (uint32_t)&gv) != 0 || gv != 4)
+                mok = 0;
+        }
+        if (!mok) ok = 0;
+        up_puts(mok ? "[3F+] seccomp maps/stateful [PASS]\n" : "[3F+] seccomp maps/stateful [FAIL]\n");
+        /* 8) 3F++++: user-notify / trace aksiyonlari + olay kuyrugu */
+        int nok = 1;
+        struct up_sc_insn p8[6];
+        for (int i = 0; i < 6; i++) { p8[i].code = 0; p8[i].jt = 0; p8[i].jf = 0; p8[i].k = 0; }
+        p8[0].code = SC_LD_NR;
+        p8[1].code = SC_JMP_EQ; p8[1].jt = 2; p8[1].jf = 0; p8[1].k = SYS_GETPID;
+        p8[2].code = SC_JMP_EQ; p8[2].jt = 2; p8[2].jf = 0; p8[2].k = SYS_GETTICKS;
+        p8[3].code = SC_RET; p8[3].k = SC_ALLOW;
+        p8[4].code = SC_RET; p8[4].k = SC_NOTIFY;
+        p8[5].code = SC_RET; p8[5].k = SC_TRACE;
+        volatile uint32_t c8 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c8 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p8, 6, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            if (syscall(SYS_GETPID, 0, 0, 0) != (uint32_t)-38)
+                syscall(SYS_EXIT, 4, 0, 0);
+            if (syscall(SYS_GETTICKS, 0, 0, 0) != (uint32_t)-38)
+                syscall(SYS_EXIT, 5, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c8, (uint32_t)&st, 0) != (int)c8 || st != 0) nok = 0;
+            struct up_sc_event ev;
+            for (int i = 0; i < 6; i++) ((uint32_t*)&ev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_GET, (uint32_t)&ev, 0, 0) != 1) nok = 0;
+            if (ev.kind != 0 || ev.nr != SYS_GETPID || ev.args[0] != 0 ||
+                ev.pid != (uint32_t)c8) nok = 0;
+            for (int i = 0; i < 6; i++) ((uint32_t*)&ev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_GET, (uint32_t)&ev, 0, 0) != 1) nok = 0;
+            if (ev.kind != 1 || ev.nr != SYS_GETTICKS || ev.pid != (uint32_t)c8) nok = 0;
+            if (syscall(SYS_SECCOMP_EVENT_GET, (uint32_t)&ev, 0, 0) != 0) nok = 0;
+            if (syscall(SYS_SECCOMP_EVENT_GET, 0, 0, 0) != 0) nok = 0;
+        }
+        up_puts(nok ? "[3F++] seccomp user-notify/trace [PASS]\n" : "[3F++] seccomp user-notify/trace [FAIL]\n");
+        if (!nok) ok = 0;
+
+        /* 9) 3F+++++: bloklayan supervisor notify/trace (WAIT/REPLY) */
+        int bok = 1;
+        struct up_sc_insn p9[6];
+        for (int i = 0; i < 6; i++) { p9[i].code = 0; p9[i].jt = 0; p9[i].jf = 0; p9[i].k = 0; }
+        p9[0].code = SC_LD_NR;
+        p9[1].code = SC_JMP_EQ; p9[1].jt = 2; p9[1].jf = 0; p9[1].k = SYS_GETPID;
+        p9[2].code = SC_JMP_EQ; p9[2].jt = 2; p9[2].jf = 0; p9[2].k = SYS_GETTICKS;
+        p9[3].code = SC_RET; p9[3].k = SC_ALLOW;
+        p9[4].code = SC_RET; p9[4].k = SC_NOTIFY;
+        p9[5].code = SC_RET; p9[5].k = SC_TRACE;
+        if (syscall(SYS_SECCOMP_SUPERVISOR, 1, 0, 0) != 0) bok = 0;
+        volatile uint32_t c9 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c9 == 0) {
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p9, 6, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            uint32_t r = syscall(SYS_GETPID, 0, 0, 0);
+            if (r != (uint32_t)-13) syscall(SYS_EXIT, 4, 0, 0); /* ERRNO 13 */
+            r = syscall(SYS_GETPID, 0, 0, 0);
+            if (r == (uint32_t)-13 || r == (uint32_t)-1 || r == 0)
+                syscall(SYS_EXIT, 5, 0, 0); /* ALLOW: gercek pid */
+            r = syscall(SYS_GETTICKS, 0, 0, 0);
+            if (r != 0x1234u) syscall(SYS_EXIT, 6, 0, 0); /* RETVAL */
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            struct up_super_event sev;
+            for (int round = 0; round < 3; round++) {
+                for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+                if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) {
+                    bok = 0; break;
+                }
+                if (sev.pid != (uint32_t)c9) bok = 0;
+                if (round < 2) {
+                    if (sev.kind != 0 || sev.nr != SYS_GETPID) bok = 0;
+                    if (round == 0) {
+                        if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                                    SECCOMP_SUPER_ERRNO, 13) != 0) bok = 0;
+                    } else {
+                        if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                                    SECCOMP_SUPER_ALLOW, 0) != 0) bok = 0;
+                    }
+                } else {
+                    if (sev.kind != 1 || sev.nr != SYS_GETTICKS) bok = 0;
+                    if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                                SECCOMP_SUPER_RETVAL, 0x1234) != 0) bok = 0;
+                }
+            }
+            int st = -1;
+            if (syscall(SYS_WAITPID, c9, (uint32_t)&st, 0) != (int)c9 || st != 0) bok = 0;
+        }
+        if (syscall(SYS_SECCOMP_SUPERVISOR, 0, 0, 0) != 0) bok = 0;
+        up_puts(bok ? "[3F+++] seccomp blocking supervisor [PASS]\n"
+                    : "[3F+++] seccomp blocking supervisor [FAIL]\n");
+        if (!bok) ok = 0;
+
+        /* 10) 3F++++: per-task listener + cancel + ptrace regs/mem/single-step */
+        int pok = 1;
+        struct up_sc_insn p10[4];
+        for (int i = 0; i < 4; i++) { p10[i].code = 0; p10[i].jt = 0; p10[i].jf = 0; p10[i].k = 0; }
+        p10[0].code = SC_LD_NR;
+        p10[1].code = SC_JMP_EQ; p10[1].jt = 1; p10[1].jf = 0; p10[1].k = SYS_GETTICKS;
+        p10[2].code = SC_RET; p10[2].k = SC_ALLOW;
+        p10[3].code = SC_RET; p10[3].k = SC_NOTIFY;
+        int pp10[2];
+        if (syscall(SYS_PIPE, (uint32_t)pp10, 0, 0) != 0) pok = 0;
+        volatile uint32_t pt_val = 0x11111111u;
+        volatile uint32_t pt_res = 0;
+        volatile uint32_t pt_cancel = 0;
+        volatile uint32_t c10 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c10 == 0) {
+            syscall(SYS_CLOSE, (uint32_t)pp10[1], 0, 0);
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p10, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            char go = 0;
+            if (syscall(SYS_READ, (uint32_t)pp10[0], (uint32_t)&go, 1) != 1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            syscall(SYS_CLOSE, (uint32_t)pp10[0], 0, 0);
+            pt_val = 0x11111111u; /* cocuk CoW kirsin */
+            pt_res = syscall(SYS_GETTICKS, 0, 0, 0); /* NOTIFY; supervisor RETVAL + TF */
+            if (pt_val != 0x22222222u) syscall(SYS_EXIT, 5, 0, 0);
+            if (pt_res != 0x1234u) syscall(SYS_EXIT, 6, 0, 0);
+            pt_cancel = syscall(SYS_GETTICKS, 0, 0, 0); /* NOTIFY; cancel -> -EINTR */
+            if (pt_cancel != (uint32_t)-4) syscall(SYS_EXIT, 7, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            syscall(SYS_CLOSE, (uint32_t)pp10[0], 0, 0);
+            if ((int)c10 <= 0) pok = 0;
+            if (syscall(SYS_SECCOMP_ATTACH, c10, 0, 0) != 0) pok = 0;
+            char go = 1;
+            if (syscall(SYS_WRITE, (uint32_t)pp10[1], (uint32_t)&go, 1) != 1) pok = 0;
+            syscall(SYS_CLOSE, (uint32_t)pp10[1], 0, 0);
+            struct up_super_event sev;
+            struct up_pt_regs regs, chk;
+            for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) pok = 0;
+            else {
+                if (sev.kind != 0 || sev.nr != SYS_GETTICKS ||
+                    sev.pid != (uint32_t)c10) pok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&regs)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c10, (uint32_t)&regs, 0) != 0) pok = 0;
+                if (regs.eax != SYS_GETTICKS || (regs.cs & 3u) != 3u) pok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&chk)[i] = ((uint32_t*)&regs)[i];
+                chk.eax = 0xABCDu;
+                if (syscall(SYS_PTRACE_SETREGS, c10, (uint32_t)&chk, 0) != 0) pok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&chk)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c10, (uint32_t)&chk, 0) != 0 ||
+                    chk.eax != 0xABCDu) pok = 0;
+                if (syscall(SYS_PTRACE_SETREGS, c10, (uint32_t)&regs, 0) != 0) pok = 0;
+                uint32_t pv = 0;
+                if (syscall(SYS_PTRACE_PEEKDATA, c10, (uint32_t)&pt_val, (uint32_t)&pv) != 0 ||
+                    pv != 0x11111111u) pok = 0;
+                if (syscall(SYS_PTRACE_POKEDATA, c10, (uint32_t)&pt_val, 0x22222222u) != 0)
+                    pok = 0;
+                if (syscall(SYS_PTRACE_PEEKDATA, c10, (uint32_t)&pt_val, (uint32_t)&pv) != 0 ||
+                    pv != 0x22222222u) pok = 0;
+                if (syscall(SYS_PTRACE_SINGLESTEP, c10, 1, 0) != 0) pok = 0;
+                if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                            SECCOMP_SUPER_RETVAL, 0x1234) != 0) pok = 0;
+            }
+            /* ikinci olay: #DB single-step */
+            for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) pok = 0;
+            else {
+                if (sev.kind != 1 || sev.nr != SECCOMP_EVENT_SINGLESTEP ||
+                    sev.pid != (uint32_t)c10) pok = 0;
+                if (sev.args[0] == 0 || sev.args[0] <= regs.eip) pok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&chk)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c10, (uint32_t)&chk, 0) != 0 ||
+                    chk.eip != sev.args[0]) pok = 0;
+                if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                            SECCOMP_SUPER_ALLOW, 0) != 0) pok = 0;
+            }
+            /* ucuncu olay: ikinci GETTICKS notify -> iptal => EINTR */
+            for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) pok = 0;
+            else {
+                if (sev.kind != 0 || sev.nr != SYS_GETTICKS ||
+                    sev.pid != (uint32_t)c10) pok = 0;
+                if (syscall(SYS_SECCOMP_EVENT_CANCEL, sev.id, 0, 0) != 0) pok = 0;
+            }
+            int st = -1;
+            if (syscall(SYS_WAITPID, c10, (uint32_t)&st, 0) != (int)c10 || st != 0) pok = 0;
+        }
+        up_puts(pok ? "[3F++++] seccomp listener/ptrace/ss [PASS]\n"
+                    : "[3F++++] seccomp listener/ptrace/ss [FAIL]\n");
+        if (!pok) ok = 0;
+
+        /* 11) 3F++++++: PTRACE_PEEKUSER/POKEUSER + DR0 donanim breakpoint */
+        int dok = 1;
+        struct up_sc_insn p11[4];
+        for (int i = 0; i < 4; i++) { p11[i].code = 0; p11[i].jt = 0; p11[i].jf = 0; p11[i].k = 0; }
+        p11[0].code = SC_LD_NR;
+        p11[1].code = SC_JMP_EQ; p11[1].jt = 1; p11[1].jf = 0; p11[1].k = SYS_GETTICKS;
+        p11[2].code = SC_RET; p11[2].k = SC_ALLOW;
+        p11[3].code = SC_RET; p11[3].k = SC_NOTIFY;
+        int pp11[2];
+        if (syscall(SYS_PIPE, (uint32_t)pp11, 0, 0) != 0) dok = 0;
+        uint32_t dr_target_addr = (uint32_t)&up_dr_target;
+        volatile uint32_t c11 = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c11 == 0) {
+            syscall(SYS_CLOSE, (uint32_t)pp11[1], 0, 0);
+            if (syscall(SYS_SECCOMP_SET, (uint32_t)p11, 4, 0) != 0)
+                syscall(SYS_EXIT, 2, 0, 0);
+            if (syscall(SYS_SECCOMP_ON, 0, 0, 0) != 0)
+                syscall(SYS_EXIT, 3, 0, 0);
+            char go = 0;
+            if (syscall(SYS_READ, (uint32_t)pp11[0], (uint32_t)&go, 1) != 1)
+                syscall(SYS_EXIT, 4, 0, 0);
+            syscall(SYS_CLOSE, (uint32_t)pp11[0], 0, 0);
+            uint32_t r = syscall(SYS_GETTICKS, 0, 0, 0);
+            if (r != 0x55AAu) syscall(SYS_EXIT, 5, 0, 0);
+            uint32_t dv = up_dr_target();
+            if (dv != 0x77u || up_dr_hit_flag != 0x5A5Au)
+                syscall(SYS_EXIT, 6, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else {
+            syscall(SYS_CLOSE, (uint32_t)pp11[0], 0, 0);
+            if ((int)c11 <= 0) dok = 0;
+            if (syscall(SYS_SECCOMP_ATTACH, c11, 0, 0) != 0) dok = 0;
+            char go = 1;
+            if (syscall(SYS_WRITE, (uint32_t)pp11[1], (uint32_t)&go, 1) != 1) dok = 0;
+            syscall(SYS_CLOSE, (uint32_t)pp11[1], 0, 0);
+            struct up_super_event sev;
+            struct up_pt_regs regs, chk;
+            uint32_t uv = 0;
+            for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) dok = 0;
+            else {
+                if (sev.kind != 0 || sev.nr != SYS_GETTICKS ||
+                    sev.pid != (uint32_t)c11) dok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&regs)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c11, (uint32_t)&regs, 0) != 0) dok = 0;
+                /* ofset -> kullanici cercevesi eslemesi */
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_EAX, (uint32_t)&uv) != 0 ||
+                    uv != regs.eax) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_EFLAGS, (uint32_t)&uv) != 0 ||
+                    uv != regs.eflags) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_ESP, (uint32_t)&uv) != 0 ||
+                    uv != regs.useresp) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_EIP, (uint32_t)&uv) != 0 ||
+                    uv != regs.eip) dok = 0;
+                /* POKEUSER GPR round-trip */
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_EBX, 0x33445566u) != 0) dok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&chk)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c11, (uint32_t)&chk, 0) != 0 ||
+                    chk.ebx != 0x33445566u) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_EBX, regs.ebx) != 0) dok = 0;
+                /* gecersiz ofset / DR7 rezerve bit reddi */
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, 72, (uint32_t)&uv) != (uint32_t)-1) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, 35, (uint32_t)&uv) != (uint32_t)-1) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, 72, 1) != (uint32_t)-1) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR7, 0x100) != (uint32_t)-1) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR7, 0x400) != (uint32_t)-1) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_DR7, (uint32_t)&uv) != 0 ||
+                    uv != 0) dok = 0;
+                /* DR6 ve DR0-3 saklama + DR7=1 (L0, execute, len=1) arming */
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR6, 0x1234u) != 0) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_DR6, (uint32_t)&uv) != 0 ||
+                    uv != 0x1234u) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR6, 0) != 0) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR0, dr_target_addr) != 0) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_DR0, (uint32_t)&uv) != 0 ||
+                    uv != dr_target_addr) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR7, 1) != 0) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_DR7, (uint32_t)&uv) != 0 ||
+                    uv != 1) dok = 0;
+                if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                            SECCOMP_SUPER_RETVAL, 0x55AA) != 0) dok = 0;
+            }
+            /* ikinci olay: DR0 execute breakpoint -> #DB DRBREAK */
+            for (int i = 0; i < 7; i++) ((uint32_t*)&sev)[i] = 0;
+            if (syscall(SYS_SECCOMP_EVENT_WAIT, (uint32_t)&sev, 0, 0) != 1) dok = 0;
+            else {
+                if (sev.kind != 1 || sev.nr != SECCOMP_EVENT_DRBREAK ||
+                    sev.pid != (uint32_t)c11) dok = 0;
+                if (sev.args[0] != dr_target_addr ||
+                    (sev.args[1] & 0xFu) != 0x1u ||
+                    sev.args[2] != dr_target_addr) dok = 0;
+                for (int i = 0; i < 16; i++) ((uint32_t*)&chk)[i] = 0;
+                if (syscall(SYS_PTRACE_GETREGS, c11, (uint32_t)&chk, 0) != 0 ||
+                    chk.eip != dr_target_addr) dok = 0;
+                if (syscall(SYS_PTRACE_PEEKUSER, c11, PT_USER_DR7, (uint32_t)&uv) != 0 ||
+                    uv != 0) dok = 0;
+                if (syscall(SYS_PTRACE_POKEUSER, c11, PT_USER_DR7, 0) != 0) dok = 0;
+                if (syscall(SYS_SECCOMP_EVENT_REPLY, sev.id,
+                            SECCOMP_SUPER_ALLOW, 0) != 0) dok = 0;
+            }
+            int st = -1;
+            if (syscall(SYS_WAITPID, c11, (uint32_t)&st, 0) != (int)c11 || st != 0) dok = 0;
+        }
+        up_puts(dok ? "[3F+++++] seccomp ptrace peekuser/drbreak [PASS]\n"
+                    : "[3F+++++] seccomp ptrace peekuser/drbreak [FAIL]\n");
+        if (!dok) ok = 0;
+    }
+
+    /* ============================================================
+     * 3D-genişletme: LSM yol politikası (ops + allow/deny + longest prefix)
+     * ============================================================ */
+    up_puts("[3D] LSM policy layer test...\n");
+    {
+        int ok = 1;
+        int fd;
+        /* 1) READ deny + uzun önek allow */
+        fd = syscall(SYS_OPEN, (uint32_t)"/lsm_rd", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0;
+        else { syscall(SYS_WRITE, fd, (uint32_t)"x", 1); syscall(SYS_CLOSE, fd, 0, 0); }
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_", LSM_OP_READ, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_rd", 1, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_rd", LSM_OP_READ, 1) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_rd", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+
+        /* 2) WRITE ops maskesi: okuma serbest, yazma red */
+        fd = syscall(SYS_OPEN, (uint32_t)"/lsm_wr", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_wr", LSM_OP_WRITE, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_wr", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_wr", 2, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_wr", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+
+        /* 3) CREATE deny + daha uzun allow önek */
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_new_", LSM_OP_CREATE, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_new_ok", LSM_OP_CREATE, 1) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_new_bad", O_CREATE | 2, 0) >= 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_new_ok", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_new_bad", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        up_puts(ok ? "[3D] LSM policy layer [PASS]\n" : "[3D] LSM policy layer [FAIL]\n");
+    }
+
+    /* 3D++: gorev-domeni etiketli LSM kurallari + fork mirasi */
+    up_puts("[3D] LSM task domain test...\n");
+    {
+        int ok = 1;
+        int fd = syscall(SYS_OPEN, (uint32_t)"/lsm_dom", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_LABEL, (uint32_t)"appA", 0, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_dom", LSM_OP_READ, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_TASK_RULE, (uint32_t)"appA", (uint32_t)"/lsm_dom",
+                    LSM_OP_READ | 0x100) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_dom", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        /* fork cocuk etiketi miras alir ve ayni izinle acabilir */
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            int cfd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_dom", 1, 0);
+            if (cfd >= 0) syscall(SYS_CLOSE, cfd, 0, 0);
+            syscall(SYS_EXIT, cfd >= 0 ? 0 : 3, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&st, 0) != (int)c || st != 0) ok = 0;
+        }
+        /* etiketsiz/diger domain genel deny'a duser */
+        if (syscall(SYS_LSM_LABEL, (uint32_t)"appB", 0, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_dom", 1, 0) >= 0) ok = 0;
+        syscall(SYS_LSM_LABEL, (uint32_t)"", 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        up_puts(ok ? "[3D] LSM task domain [PASS]\n" : "[3D] LSM task domain [FAIL]\n");
+    }
+
+    /* 3D+++: rol:tip LSM baglami */
+    up_puts("[3D] LSM role/type context test...\n");
+    {
+        int ok = 1;
+        int fd = syscall(SYS_OPEN, (uint32_t)"/lsm_rt", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CONTEXT, (uint32_t)"system_u", (uint32_t)"httpd_t", 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_rt", LSM_OP_READ, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_TASK_RULE, (uint32_t)"system_u:httpd_t",
+                    (uint32_t)"/lsm_rt", LSM_OP_READ | 0x100) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_rt", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CONTEXT, (uint32_t)"system_u", (uint32_t)"init_t", 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_rt", 1, 0) >= 0) ok = 0;
+        syscall(SYS_LSM_LABEL, (uint32_t)"", 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        up_puts(ok ? "[3D] LSM role/type context [PASS]\n" : "[3D] LSM role/type context [FAIL]\n");
+    }
+
+    /* 3D++++: LSM baglam gecisi (transition) + MLS seviye/kategori */
+    up_puts("[3D++++] LSM transition/MLS test...\n");
+    {
+        int ok = 1;
+        int fd = syscall(SYS_OPEN, (uint32_t)"/lsm_tr", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_CONTEXT, (uint32_t)"system_u", (uint32_t)"init_t", 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/lsm_tr", LSM_OP_READ, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_TASK_RULE, (uint32_t)"system_u:httpd_t",
+                    (uint32_t)"/lsm_tr", LSM_OP_READ | 0x100) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_tr", 1, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_TRANS_RULE, (uint32_t)"system_u:init_t",
+                    (uint32_t)"/bin/httpd", (uint32_t)"system_u:httpd_t") != 0) ok = 0;
+        if (syscall(SYS_LSM_TRANS_APPLY, (uint32_t)"/bin/other", LSM_OP_EXEC, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/lsm_tr", 1, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_TRANS_APPLY, (uint32_t)"/bin/httpd", LSM_OP_READ, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_TRANS_APPLY, (uint32_t)"/bin/httpd", LSM_OP_EXEC, 0) != 1) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/lsm_tr", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        syscall(SYS_LSM_LABEL, (uint32_t)"", 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+
+        /* MLS: /mls_k nesne seviye=2 cats=0x3 */
+        fd = syscall(SYS_OPEN, (uint32_t)"/mls_k", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_MLS_PATH, (uint32_t)"/mls_k", 2, 3) != 0) ok = 0;
+        if (syscall(SYS_LSM_MLS_SET, 16, 0, 0) != (uint32_t)-1) ok = 0;
+        if (syscall(SYS_LSM_MLS_PATH, (uint32_t)"/mls_x", 0, 0x10000u) != (uint32_t)-1) ok = 0;
+        if (syscall(SYS_LSM_MLS_SET, 1, 3, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0) >= 0) ok = 0; /* read-up red */
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_MLS_SET, 3, 3, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 2, 0) >= 0) ok = 0; /* write-down red */
+        if (syscall(SYS_LSM_MLS_SET, 2, 1, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0) >= 0) ok = 0; /* eksik kategori */
+        if (syscall(SYS_LSM_MLS_SET, 2, 3, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_MLS_SET, 2, 7, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 2, 0) >= 0) ok = 0; /* fazla kategori */
+        /* fork MLS mirasi: cocuk seviye 3 ile okuyabilir */
+        if (syscall(SYS_LSM_MLS_SET, 3, 3, 0) != 0) ok = 0;
+        volatile uint32_t cm = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&cm == 0) {
+            int cfd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0);
+            if (cfd >= 0) syscall(SYS_CLOSE, cfd, 0, 0);
+            syscall(SYS_EXIT, cfd >= 0 ? 0 : 5, 0, 0);
+        } else {
+            int st = -1;
+            if (syscall(SYS_WAITPID, cm, (uint32_t)&st, 0) != (int)cm || st != 0) ok = 0;
+        }
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        fd = (int)syscall(SYS_OPEN, (uint32_t)"/mls_k", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        up_puts(ok ? "[3D++++] LSM transition/MLS [PASS]\n" : "[3D++++] LSM transition/MLS [FAIL]\n");
+    }
+
+    /* 3D+++++: MLS range + SELinux TE + AppArmor complain */
+    up_puts("[3D+++++] MLS range/TE/AppArmor test...\n");
+    {
+        int ok = 1;
+        int fd = syscall(SYS_OPEN, (uint32_t)"/mls_r", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        uint32_t olo = LSM_MLS_PACK_LO(1, 3, 1);
+        uint32_t ohi = LSM_MLS_PACK_HI(3);
+        if (syscall(SYS_LSM_MLS_RANGE_PATH, (uint32_t)"/mls_r", olo, ohi) != 0) ok = 0;
+        if (syscall(SYS_LSM_MLS_RANGE_SET, LSM_MLS_PACK_LO(3, 1, 0), ohi, 0) != (uint32_t)-1) ok = 0;
+        if (syscall(SYS_LSM_MLS_RANGE_SET, olo, ohi, 0) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/mls_r", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        fd = syscall(SYS_OPEN, (uint32_t)"/mls_r", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        uint32_t gr[2] = {0, 0};
+        if (syscall(SYS_LSM_MLS_RANGE_GET, (uint32_t)gr, 0, 0) != 0) ok = 0;
+        if (LSM_MLS_LL(gr[0]) != 1 || LSM_MLS_HL(gr[0]) != 3 ||
+            LSM_MLS_LC(gr[0]) != 1 || gr[1] != 3) ok = 0;
+        /* ust sinir 2: read red, write-up izin */
+        if (syscall(SYS_LSM_MLS_RANGE_SET, LSM_MLS_PACK_LO(1, 2, 1),
+                    LSM_MLS_PACK_HI(2), 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_r", 1, 0) >= 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/mls_r", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        /* alt sinir 2: read izin, write-down red */
+        if (syscall(SYS_LSM_MLS_RANGE_SET, LSM_MLS_PACK_LO(2, 3, 1),
+                    LSM_MLS_PACK_HI(3), 0) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/mls_r", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/mls_r", 2, 0) >= 0) ok = 0;
+        /* SELinux TE */
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/te_x", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_CONTEXT, (uint32_t)"system_u", (uint32_t)"httpd_t", 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_PATH_TYPE, (uint32_t)"/te_x", (uint32_t)"httpd_content_t", 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_TE_RULE, (uint32_t)"httpd_t", (uint32_t)"httpd_content_t",
+                    LSM_OP_READ | 0x100) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/te_x", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/te_x", 2, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_TE_RULE, (uint32_t)"httpd_t", (uint32_t)"httpd_content_t",
+                    LSM_OP_READ | LSM_OP_WRITE | 0x100) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/te_x", 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_TE_RULE, (uint32_t)"httpd_t", (uint32_t)"httpd_content_t",
+                    LSM_OP_READ | LSM_OP_WRITE) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/te_x", 1, 0) >= 0) ok = 0;
+        /* AppArmor complain */
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/aa_x", O_CREATE | 2, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_LABEL, (uint32_t)"appA", 0, 0) != 0) ok = 0;
+        if (syscall(SYS_LSM_RULE, (uint32_t)"/aa_x", LSM_OP_READ, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/aa_x", 1, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_PROFILE_MODE, (uint32_t)"appA", 1, 0) != 0) ok = 0;
+        fd = syscall(SYS_OPEN, (uint32_t)"/aa_x", 1, 0);
+        if (fd < 0) ok = 0; else syscall(SYS_CLOSE, fd, 0, 0);
+        if (syscall(SYS_LSM_PROFILE_MODE, (uint32_t)"appA", 0, 0) != 0) ok = 0;
+        if ((int)syscall(SYS_OPEN, (uint32_t)"/aa_x", 1, 0) >= 0) ok = 0;
+        if (syscall(SYS_LSM_CLEAR, 0, 0, 0) != 0) ok = 0;
+        syscall(SYS_LSM_LABEL, (uint32_t)"", 0, 0);
+        up_puts(ok ? "[3D+++++] MLS range/TE/AppArmor [PASS]\n"
+                   : "[3D+++++] MLS range/TE/AppArmor [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 3H: supervisor CoW — CR0.WP=1 iken copy_to_user CoW sayfaya yazar
+     * ============================================================ */
+    up_puts("[3H] supervisor CoW (kernel WP=1) test...\n");
+    {
+        int ok = 1;
+        uint32_t* stbuf = (uint32_t*)lib_malloc(32);
+        if (!stbuf) ok = 0;
+        if (stbuf) for (int i = 0; i < 5; i++) stbuf[i] = 0;
+        volatile uint32_t c = syscall(SYS_FORK, 0, 0, 0);
+        if (*(volatile uint32_t*)&c == 0) {
+            syscall(SYS_NANOSLEEP, 4, 0, 0);
+            syscall(SYS_EXIT, 0, 0, 0);
+        } else if (ok) {
+            /* Heap sayfasi fork sonrasi CoW/RO; kernel copy_to_user buraya
+             * yazinca supervisor page fault -> [3H] sup CoW yolu calisir. */
+            if (syscall(SYS_VSTAT, (uint32_t)"/", (uint32_t)stbuf, 0) != 0) ok = 0;
+            if (stbuf && stbuf[0] == 0 && stbuf[2] == 0) ok = 0;
+            int wst = -1;
+            if (syscall(SYS_WAITPID, c, (uint32_t)&wst, 0) != (int)c || wst != 0) ok = 0;
+        } else {
+            int wst = -1;
+            syscall(SYS_WAITPID, c, (uint32_t)&wst, 0);
+        }
+        up_puts(ok ? "[3H] supervisor CoW [PASS]\n" : "[3H] supervisor CoW [FAIL]\n");
+    }
+
+    /* ============================================================
+     * 3G: kullanıcı ASLR (stack / brk / mmap-kütüphane)
+     * ============================================================ */
+    up_puts("[3G] user ASLR test...\n");
+    {
+        int ok = 1;
+        volatile int local = 0;
+        uint32_t sp = (uint32_t)&local;
+        if (sp < 0x1300000u || sp > 0x1E00000u) ok = 0;
+        uint32_t b0 = syscall(SYS_BRK, 0, 0, 0);
+        if (b0 < 0x5000000u || b0 > 0x6000000u) ok = 0;
+        void* m1 = lib_mmap(4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        void* m2 = lib_mmap(4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        if (m1 == (void*)-1 || m2 == (void*)-1 || m1 == m2) ok = 0;
+        uint32_t a1 = (uint32_t)m1, a2 = (uint32_t)m2;
+        if (a1 < 0x3000000u || a1 >= 0x4000000u || (a1 & 0xFFF)) ok = 0;
+        if (a2 < 0x3000000u || a2 >= 0x4000000u || (a2 & 0xFFF)) ok = 0;
+        if (m1 != (void*)-1) { *(volatile char*)m1 = 1; lib_munmap(m1, 4096); }
+        if (m2 != (void*)-1) { *(volatile char*)m2 = 2; lib_munmap(m2, 4096); }
+        void* mh = dl_open("/lib/libmath.so");
+        int (*madd)(int, int) = mh ? (int (*)(int, int))dl_sym(mh, "lib_add") : 0;
+        uint32_t la = (uint32_t)(void*)madd;
+        if (!madd || la < 0x3000000u || la >= 0x4200000u) ok = 0;
+        if (mh) dl_close(mh);
+        lib_printf("[ASLR] stack=%x brk=%x mmap1=%x mmap2=%x lib=%x\n", sp, b0, a1, a2, la);
+        up_puts(ok ? "[3G] user ASLR [PASS]\n" : "[3G] user ASLR [FAIL]\n");
+    }
 
     /* 19X: varsayılan boot = öz-sınamadan sonra kullanıcı kabuğuna düş.
      * exec yamalı stack/yanıt çerçevesini sıfırlar; fd 0/1/2 console'da kalır

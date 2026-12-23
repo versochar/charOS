@@ -2,6 +2,7 @@
 #define CHAROS_FS_DISKFS_H
 
 #include <stdint.h>
+#include <fs/vfs_core.h>
 
 /* 13H: virtio-blk üstünde kalıcı mini FS (superblock/inode/bitmap).
  * 512B sektörler. v2 (17 serisi): dizinler, büyük dosyalar, silme,
@@ -46,6 +47,11 @@ int dfile_write(const char* name, const char* data, int len);
 int dfile_read(const char* name, char* buf, int maxlen);
 void diskfs_list(void);
 void diskfs_boot(void);              /* mount/format + selftest */
+/* 32J: diskfs'i en fazla max_sec sektörle mount/format et (kuyruk swap'a
+ * ayrılabilsin). Mevcut tam-disk imajı varsa yeniden formatlamaz, onu korur. */
+void diskfs_boot_limited(uint32_t max_sec);
+/* Bağlı diskfs'in süper bloktaki sektör sayısı (bağlı değilse 0). */
+uint32_t diskfs_mounted_sectors(void);
 
 /* 17A */
 int df_mkdir(const char* path);      /* dizin oluştur (0 ok, -1 hata) */
@@ -61,11 +67,24 @@ int df_truncate(const char* path);   /* boyut 0 + blokları serbest bırak */
 int df_stat(const char* path, struct dfs_stat* out);
 void df_stats(struct dfs_stats* out);
 
+/* Temiz kapanış: açık journal işlemini boşalt (veri zaten senkron yazıldı) */
+void diskfs_sync(void);
+
 /* 27F: journal kurtarma + fsck (blk üzerinden) */
 void diskfs_check_and_recover(void);
 int diskfs_recover(void);              /* 0 tutarlı/kurtarıldı, -1 bozuk */
 
 /* 17H */
 int df_check(void);                  /* 0 tutarlı, -1 bozuk */
+
+/* 1.4b: diskfs uzerinde kalici POSIX ACL (süper blok acl_lba zinciri) */
+int df_acl_set(const char* path, const struct vfs_acl_entry* entries, int count);
+int df_acl_get(const char* path, struct vfs_acl_entry* out, int max);
+int df_acl_clear(const char* path);
+/* 1.4c: kalici xattr (superblock xattr_lba zinciri) */
+int df_xattr_set(const char* path, const char* name, const void* val, uint32_t len);
+int df_xattr_get(const char* path, const char* name, void* out, uint32_t* len);
+int df_xattr_list(const char* path, char* out, int max);
+int df_xattr_remove(const char* path, const char* name);
 
 #endif

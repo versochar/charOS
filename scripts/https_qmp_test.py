@@ -1,0 +1,764 @@
+#!/usr/bin/env python3
+"""Faz 4.1: in-image TLS/CA + wcurl64dyn HTTPS testi (yerel TLS 1.2 sunucusu)."""
+import gzip, os, shutil, socket, ssl, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from qmp_common import QMPClient
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+QROOT = os.environ.get("QROOT", "/home/mitsune/lfs-distro/build/iso-tools/root")
+QEMU = os.path.join(QROOT, "usr/bin/qemu-system-x86_64")
+OVMF_CODE = os.path.join(QROOT, "usr/share/OVMF/OVMF_CODE_4M.fd")
+OVMF_VARS = os.path.join(QROOT, "usr/share/OVMF/OVMF_VARS_4M.fd")
+ISO = os.path.join(REPO, "build/charos64-gui.iso")
+SER = "/tmp/opencode/https.log"
+QMP = "/tmp/opencode/https-qmp.sock"
+VARS = "/tmp/opencode/https-vars.fd"
+CERTS = os.path.join(REPO, "tests/certs")
+import json as _json
+_HUFF = _json.load(open(os.path.join(REPO, "tests/hpack_huffman.json")))
+HUFF = {int(sym): (int(code), int(bits)) for sym, code, bits in _HUFF}
+H2_STATS = {}
+
+def hp_int(v, prefix):
+    maxv = (1 << prefix) - 1
+    if v < maxv:
+        return bytes([v])
+    out = bytearray([maxv]); v -= maxv
+    while v >= 128:
+        out.append((v & 0x7f) | 0x80); v >>= 7
+    out.append(v)
+    return bytes(out)
+
+def hp_str(data, huff=True):
+    if huff:
+        bits = 0; nb = 0; out = bytearray()
+        for b in data:
+            code, ln = HUFF[b]
+            bits = (bits << ln) | code; nb += ln
+            while nb >= 8:
+                nb -= 8
+                out.append((bits >> nb) & 0xff)
+                bits &= (1 << nb) - 1
+        if nb:
+            pad = 8 - nb
+            out.append(((bits << pad) | ((1 << pad) - 1)) & 0xff)
+        if len(out) >= 127:
+            raise RuntimeError("huffman test string too long")
+        return bytes([0x80 | len(out)]) + bytes(out)
+    return bytes([len(data)]) + data
+
+def hp_lit_idx(name_idx, value, prefix=4, huff=True):
+    base = 0x0f if prefix == 4 else 0x3f
+    if name_idx < ((1 << prefix) - 1):
+        first = name_idx
+        return bytes([first]) + hp_str(value, huff)
+    return bytes([base]) + hp_int(name_idx - ((1 << prefix) - 1), 7) + hp_str(value, huff)
+
+
+class T:
+    def __init__(self, q): self.q = q
+    def key(self, k, mods=()):
+        ev = []
+        for m in mods:
+            ev.append({"type": "key", "data": {"down": True,
+                       "key": {"type": "qcode", "data": m}}})
+        ev.append({"type": "key", "data": {"down": True,
+                   "key": {"type": "qcode", "data": k}}})
+        ev.append({"type": "key", "data": {"down": False,
+                   "key": {"type": "qcode", "data": k}}})
+        for m in reversed(mods):
+            ev.append({"type": "key", "data": {"down": False,
+                       "key": {"type": "qcode", "data": m}}})
+        self.q.cmd("input-send-event", {"events": ev})
+    def typ(self, s):
+        for ch in s:
+            if ch == " ": self.key("spc")
+            elif ch == "/": self.key("slash")
+            elif ch == ".": self.key("dot")
+            elif ch == "-": self.key("minus")
+            elif ch == ":": self.key("semicolon", ("shift",))
+            elif ch == "=": self.key("equal")
+            elif ch == "_": self.key("minus", ("shift",))
+            elif "A" <= ch <= "Z": self.key(ch.lower(), ("shift",))
+            else: self.key(ch)
+            time.sleep(0.022)
+    def cmd(self, s):
+        self.typ(s); self.key("ret"); time.sleep(0.4)
+
+def read_ser():
+    return open(SER, "rb").read() if os.path.exists(SER) else b""
+
+def wait_log(pat, timeout=20.0, count=1):
+    end = time.time() + timeout
+    while time.time() < end:
+        txt = read_ser()
+        if txt.count(pat) >= count: return txt
+        if b"TRAP" in txt: break
+        time.sleep(0.08)
+    return read_ser()
+
+def recv_req(tls):
+    data = b""
+    while b"\r\n\r\n" not in data:
+        try: chunk = tls.recv(4096)
+        except Exception: break
+        if not chunk: break
+        data += chunk
+        if len(data) > 16384: break
+    if b"\r\n\r\n" not in data:
+        return data, b""
+    head, rest = data.split(b"\r\n\r\n", 1)
+    clen = 0
+    for line in head.split(b"\r\n")[1:]:
+        if line.lower().startswith(b"content-length:"):
+            try: clen = int(line.split(b":", 1)[1].strip())
+            except Exception: clen = 0
+    while len(rest) < clen:
+        try: chunk = tls.recv(4096)
+        except Exception: break
+        if not chunk: break
+        rest += chunk
+    return head, rest[:clen]
+
+import random as _rnd
+_r = _rnd.Random(1)
+_GW = [b"alpha", b"beta", b"gamma", b"delta", b"ephemeral", b"charOS", b"gzip",
+       b"inflate", b"dynamic", b"huffman", b"cookie", b"timeout"]
+GZIP_BODY = (b"GZIP-OK: charOS gzip inflate; " +
+             b" ".join(_r.choice(_GW) for _ in range(80)) + b"\n")
+GZIP_GZ = gzip.compress(GZIP_BODY, 9)
+
+def serve(port, cert, key, body, cipher="AES128-GCM-SHA256:@SECLEVEL=0"):
+    stop = False
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port)); s.listen(8); s.settimeout(0.3)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers(cipher)
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.load_cert_chain(cert, key)
+    def run():
+        while not stop:
+            try: c, _ = s.accept()
+            except socket.timeout: continue
+            except OSError: break
+            try:
+                tls = ctx.wrap_socket(c, server_side=True)
+                tls.settimeout(5)
+                if tls.selected_alpn_protocol() != "http/1.1":
+                    raise RuntimeError("ALPN http/1.1 secilemedi")
+                head, reqbody = recv_req(tls)
+                lines = head.split(b"\r\n")
+                try:
+                    parts = lines[0].decode("ascii", "replace").split()
+                    method, path = parts[0], parts[1]
+                except Exception:
+                    method, path = "", "/"
+                hdrs = {}
+                for ln in lines[1:]:
+                    if b":" in ln:
+                        k, v = ln.split(b":", 1)
+                        hdrs[k.strip().lower()] = v.strip()
+                if path == "/setcookie":
+                    resp = (b"HTTP/1.1 200 OK\r\n"
+                            b"Set-Cookie: sid=abc123; Path=/; HttpOnly\r\n"
+                            b"Set-Cookie: theme=dark; Path=/\r\n"
+                            b"Content-Length: 11\r\nConnection: close\r\n\r\n"
+                            b"COOKIE-SET\n")
+                elif path == "/getcookie":
+                    b2 = b"COOKIE-ECHO " + hdrs.get(b"cookie", b"(none)") + b"\n"
+                    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                            str(len(b2)).encode() + b"\r\nConnection: close\r\n\r\n" + b2)
+                elif path == "/cookie-redirect":
+                    resp = (b"HTTP/1.1 302 Found\r\n"
+                            b"Set-Cookie: hop=one; Path=/\r\n"
+                            b"Location: /getcookie\r\n"
+                            b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                elif path == "/gzip":
+                    if b"gzip" not in hdrs.get(b"accept-encoding", b""):
+                        b2 = b"gzip required\n"
+                        resp = (b"HTTP/1.1 406 Not Acceptable\r\nContent-Length: " +
+                                str(len(b2)).encode() + b"\r\nConnection: close\r\n\r\n" + b2)
+                    else:
+                        resp = (b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n"
+                                b"Content-Length: " + str(len(GZIP_GZ)).encode() +
+                                b"\r\nConnection: close\r\n\r\n" + GZIP_GZ)
+                elif path == "/chunked":
+                    resp = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                            b"Connection: close\r\n\r\n"
+                            b"7\r\ncharOS \r\n8\r\nchunked\n\r\n0\r\n\r\n")
+                elif path == "/redirect":
+                    resp = (b"HTTP/1.1 302 Found\r\nLocation: /\r\n"
+                            b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                elif path == "/missing":
+                    b2 = b"missing\n"
+                    resp = (b"HTTP/1.1 404 Not Found\r\nContent-Length: " +
+                            str(len(b2)).encode() + b"\r\nConnection: close\r\n\r\n" + b2)
+                elif path == "/echo":
+                    xh = hdrs.get(b"x-test", b"")
+                    b2 = (b"ECHO " + method.encode() + b" body=" + reqbody +
+                          b" x-test=" + xh + b"\n")
+                    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                            str(len(b2)).encode() + b"\r\nConnection: close\r\n\r\n" + b2)
+                else:
+                    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                            str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+                tls.sendall(resp)
+                tls.close()
+            except Exception as e:
+                if "UNEXPECTED_EOF" not in str(e): print("TLSERR", repr(e), flush=True)
+                try: c.close()
+                except Exception: pass
+        s.close()
+    th = threading.Thread(target=run, daemon=True); th.start()
+    return lambda: None
+
+def serve_stall(port, cert, key):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port)); s.listen(8); s.settimeout(0.3)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.load_cert_chain(cert, key)
+    def handle(c):
+        try:
+            tls = ctx.wrap_socket(c, server_side=True)
+            try: tls.recv(4096)
+            except Exception: pass
+            time.sleep(7)
+            try: tls.close()
+            except Exception: pass
+        except Exception:
+            try: c.close()
+            except Exception: pass
+    def run():
+        while True:
+            try: c, _ = s.accept()
+            except socket.timeout: continue
+            except OSError: break
+            threading.Thread(target=handle, args=(c,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+
+def serve_tls13_ecdsa(port, cert, key, body):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port)); s.listen(4); s.settimeout(0.3)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.load_cert_chain(cert, key)
+    def run():
+        while True:
+            try: c, _ = s.accept()
+            except socket.timeout: continue
+            except OSError: break
+            try:
+                tls = ctx.wrap_socket(c, server_side=True)
+                tls.settimeout(5)
+                if tls.selected_alpn_protocol() != "http/1.1":
+                    raise RuntimeError("ALPN http/1.1 secilemedi")
+                head, _ = recv_req(tls)
+                resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                        str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+                tls.sendall(resp)
+                tls.close()
+            except Exception as e:
+                print("ECDSA13ERR", repr(e), flush=True)
+                try: c.close()
+                except Exception: pass
+        s.close()
+    threading.Thread(target=run, daemon=True).start()
+
+def _h2_frame(typ, flags, sid, payload=b""):
+    return len(payload).to_bytes(3, "big") + bytes([typ, flags]) + (sid & 0x7fffffff).to_bytes(4, "big") + payload
+
+def _rx_frame(tls):
+    hdr = b""
+    while len(hdr) < 9:
+        x = tls.recv(9 - len(hdr))
+        if not x: return None
+        hdr += x
+    ln = int.from_bytes(hdr[:3], "big")
+    typ = hdr[3]; flags = hdr[4]; sid = int.from_bytes(hdr[5:9], "big") & 0x7fffffff
+    pl = b""
+    while len(pl) < ln:
+        x = tls.recv(ln - len(pl))
+        if not x: break
+        pl += x
+    return typ, flags, sid, pl
+
+def serve_h2(port, cert, key):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port)); s.listen(8); s.settimeout(0.3)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    ctx.set_alpn_protocols(["h2"])
+    ctx.load_cert_chain(cert, key)
+    def run():
+        while True:
+            try: c, _ = s.accept()
+            except socket.timeout: continue
+            except OSError: break
+            try:
+                tls = ctx.wrap_socket(c, server_side=True)
+                tls.settimeout(5)
+                if tls.selected_alpn_protocol() != "h2": raise RuntimeError("h2 secilemedi")
+                pre = b""
+                while len(pre) < 24:
+                    x = tls.recv(24 - len(pre))
+                    if not x: break
+                    pre += x
+                if pre != b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n": raise RuntimeError("h2 preface")
+                tls.sendall(_h2_frame(4, 0, 0))
+                body = b""; done = False
+                while not done:
+                    fr = _rx_frame(tls)
+                    if not fr: break
+                    typ, flags, sid, pl = fr
+                    if typ == 4 and not (flags & 1):
+                        tls.sendall(_h2_frame(4, 1, 0))
+                    elif typ == 1 and (flags & 1):
+                        done = True
+                    elif typ == 0:
+                        body += pl
+                        if flags & 1: done = True
+                resp = b"HTTP2-OK " + body + b"\n"
+                tls.sendall(_h2_frame(1, 4, 1, b"\x88"))
+                tls.sendall(_h2_frame(0, 1, 1, resp))
+                tls.close()
+            except Exception as e:
+                print("H2SRVERR", repr(e), flush=True)
+                try: c.close()
+                except Exception: pass
+        s.close()
+    threading.Thread(target=run, daemon=True).start()
+
+def serve_h2_adv(port, cert, key):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", port)); s.listen(8); s.settimeout(0.3)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    ctx.set_alpn_protocols(["h2"])
+    ctx.load_cert_chain(cert, key)
+    def run():
+        while True:
+            try: c, _ = s.accept()
+            except socket.timeout: continue
+            except OSError: break
+            try:
+                tls = ctx.wrap_socket(c, server_side=True)
+                tls.settimeout(5)
+                if tls.selected_alpn_protocol() != "h2": raise RuntimeError("h2 secilemedi")
+                pre = b""
+                while len(pre) < 24:
+                    x = tls.recv(24 - len(pre))
+                    if not x: break
+                    pre += x
+                if pre != b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n": raise RuntimeError("h2 preface")
+                # SETTINGS: INITIAL_WINDOW_SIZE=1 (id 4) -> istemci DATA akis kontrolu
+                tls.sendall(_h2_frame(4, 0, 0, (4).to_bytes(2, "big") + (1).to_bytes(4, "big")))
+                path = ""; body = bytearray(); done = False
+                hpack_done = False; flow_done = False
+                while not done:
+                    fr = _rx_frame(tls)
+                    if not fr: break
+                    typ, flags, sid, pl = fr
+                    if typ == 4 and not (flags & 1):
+                        H2_STATS["settings_ack"] = H2_STATS.get("settings_ack", 0) + 1
+                        tls.sendall(_h2_frame(4, 1, 0))
+                    elif typ == 8:
+                        H2_STATS["window_updates"] = H2_STATS.get("window_updates", 0) + 1
+                    elif typ == 6 and not (flags & 1):
+                        tls.sendall(_h2_frame(6, 1, 0, pl))
+                    elif typ == 1:
+                        raw = pl
+                        if flags & 0x8: raw = raw[1 + raw[0]:]
+                        if flags & 0x20: raw = raw[5:]
+                        if b"/hpack" in raw: path = "hpack"
+                        elif b"/flow" in raw: path = "flow"
+                        if flags & 1 and path == "hpack": done = True
+                    elif typ == 0:
+                        data = pl
+                        if flags & 0x8: data = data[1 + data[0]:]
+                        if path == "flow":
+                            H2_STATS["flow_frames"] = H2_STATS.get("flow_frames", 0) + 1
+                            if len(data) > 1:
+                                H2_STATS["flow_bad"] = H2_STATS.get("flow_bad", 0) + 1
+                            body += data
+                            if len(data):
+                                tls.sendall(_h2_frame(8, 0, 1, len(data).to_bytes(4, "big")))
+                            if flags & 1:
+                                H2_STATS["flow_body"] = bytes(body)
+                                done = True
+                        else:
+                            body += data
+                            if flags & 1: done = True
+                if path == "hpack" and not hpack_done:
+                    hpack_done = True
+                    H2_STATS["hpack_sent"] = 1
+                    # 103 Early Hints: :status 103 (indexed name 8, incremental indexing -> dynamic 62)
+                    hb103 = bytes([0x48]) + hp_str(b"103", True)
+                    tls.sendall(_h2_frame(1, 4, 1, hb103))
+                    # PUSH_PROMISE stream 2 (multiplexed push stream)
+                    pp = (2).to_bytes(4, "big") + b"\x82\x87" + b"\x04" + hp_str(b"/pushed", False) + b"\x01" + hp_str(b"10.0.2.2:18451", False)
+                    tls.sendall(_h2_frame(5, 4, 1, pp))
+                    # Pushed response stream 2: x-pushed: yes incremental -> dynamic 62, shifts status to 63
+                    hb2 = b"\x88" + bytes([0x40]) + hp_str(b"x-pushed", True) + hp_str(b"yes", True)
+                    tls.sendall(_h2_frame(1, 4, 2, hb2))
+                    tls.sendall(_h2_frame(0, 1, 2, b"PUSHED"))
+                    # Final stream 1 HEADERS: dynamic name index 63 (:status), Huffman value 200
+                    hb200 = bytes([0x0f, 0x30]) + hp_str(b"200", True)
+                    tls.sendall(_h2_frame(1, 4, 1, hb200))
+                    tls.sendall(_h2_frame(0, 0, 1, b"HPACK-"))
+                    tls.sendall(_h2_frame(0, 1, 1, b"OK\n"))
+                elif path == "flow" and not flow_done:
+                    flow_done = True
+                    tls.sendall(_h2_frame(1, 4, 1, b"\x88"))
+                    tls.sendall(_h2_frame(0, 1, 1, b"FLOW-OK " + bytes(body) + b"\n"))
+                # istemcinin SETTINGS ACK / WINDOW_UPDATE frame'lerini kisa sure topla
+                try:
+                    tls.settimeout(0.5)
+                    while True:
+                        fr = _rx_frame(tls)
+                        if not fr: break
+                        typ, flags, sid, pl = fr
+                        if typ == 8:
+                            H2_STATS["window_updates"] = H2_STATS.get("window_updates", 0) + 1
+                        elif typ == 4 and (flags & 1):
+                            H2_STATS["settings_ack"] = H2_STATS.get("settings_ack", 0) + 1
+                except Exception:
+                    pass
+                tls.close()
+            except Exception as e:
+                print("H2ADVERR", repr(e), flush=True)
+                try: c.close()
+                except Exception: pass
+        s.close()
+    threading.Thread(target=run, daemon=True).start()
+
+def main():
+    if not os.path.exists(ISO): raise SystemExit("GUI ISO yok")
+    os.makedirs("/tmp/opencode", exist_ok=True)
+    body = b"charOS HTTPS OK: TLS1.2 RSA-AES128-GCM-SHA256\n"
+    serve(18443, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"), body,
+          "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    serve(18444, os.path.join(CERTS, "bad.crt"), os.path.join(CERTS, "bad.key"), body,
+          "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    serve(18446, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"), body,
+          "AES128-GCM-SHA256:@SECLEVEL=0")
+    serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
+    serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
+    H2_STATS.clear()
+    serve_h2_adv(18451, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
+    ecdsa_body = b"ECDSA13-OK: TLS1.3 ECDSA P-256\n"
+    serve_tls13_ecdsa(18449, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"), ecdsa_body)
+    ed_body = b"ED25519-13-OK: TLS1.3 Ed25519\n"
+    serve_tls13_ecdsa(18450, os.path.join(CERTS, "ed-server.crt"), os.path.join(CERTS, "ed-server.key"), ed_body)
+    serve_tls13_ecdsa(18455, os.path.join(CERTS, "ec-ca-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"EC-CA-LEAF-OK: ECDSA CA\n")
+    serve_tls13_ecdsa(18456, os.path.join(CERTS, "ed-ca-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"ED-CA-LEAF-OK: Ed25519 CA\n")
+    serve_tls13_ecdsa(18457, os.path.join(CERTS, "chain-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"CHAIN-LEAF-OK: RSA root -> EC inter -> leaf\n")
+    serve_tls13_ecdsa(18458, os.path.join(CERTS, "chain-leaf.crt"), os.path.join(CERTS, "server.key"),
+                      b"SHOULD-NOT-VERIFY\n")
+    serve(18459, os.path.join(CERTS, "ec-ca-server.crt"), os.path.join(CERTS, "server.key"),
+          b"EC-CA-TLS12-OK\n", "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    serve_tls13_ecdsa(18460, os.path.join(CERTS, "san-only.crt"), os.path.join(CERTS, "server.key"),
+                      b"SAN-ONLY-OK: CN farkli SAN IP dogru\n")
+    serve_tls13_ecdsa(18461, os.path.join(CERTS, "san-wrong.crt"), os.path.join(CERTS, "server.key"),
+                      b"SAN-WRONG-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18462, os.path.join(CERTS, "expired.crt"), os.path.join(CERTS, "server.key"),
+                      b"EXPIRED-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18463, os.path.join(CERTS, "notyet.crt"), os.path.join(CERTS, "server.key"),
+                      b"NOTYET-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18464, os.path.join(CERTS, "bad-inter-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"BAD-INTER-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18465, os.path.join(CERTS, "nokey-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NOKEY-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18466, os.path.join(CERTS, "pathlen-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"PATHLEN-SHOULD-NOT-VERIFY\n")
+    tls13srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18447",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
+        "-ciphersuites", "TLS_AES_128_GCM_SHA256",
+        "-cipher", "DEFAULT@SECLEVEL=0", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    chacha13srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18452",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
+        "-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256",
+        "-cipher", "DEFAULT@SECLEVEL=0", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    aes25613srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18453",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
+        "-ciphersuites", "TLS_AES_256_GCM_SHA384",
+        "-cipher", "DEFAULT@SECLEVEL=0", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+    if os.path.exists(QMP): os.unlink(QMP)
+    shutil.copyfile(OVMF_VARS, VARS)
+    open(SER, "w").close()
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = (os.path.join(QROOT, "usr/lib/x86_64-linux-gnu") + ":" +
+                              os.path.join(QROOT, "lib/x86_64-linux-gnu") + ":" +
+                              env.get("LD_LIBRARY_PATH", ""))
+    args = [QEMU, "-L", os.path.join(QROOT, "usr/share/qemu"), "-cpu", "host",
+            "-smp", "2", "-m", "512", "-machine", "pc",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
+            "-drive", f"if=pflash,format=raw,file={VARS}",
+            "-cdrom", ISO,
+            "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+            "-serial", f"file:{SER}", "-display", "none", "-no-reboot",
+            "-qmp", f"unix:{QMP},server=on,wait=off"]
+    if os.access("/dev/kvm", os.W_OK): args += ["-enable-kvm"]
+    proc = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    q = None; checks = 0; fails = 0
+    def check(name, cond, detail=""):
+        nonlocal checks, fails
+        checks += 1
+        if cond: print("PASS", name)
+        else: print("FAIL", name, detail); fails += 1
+    try:
+        for _ in range(200):
+            if os.path.exists(QMP):
+                try: q = QMPClient(QMP); break
+                except OSError: pass
+            time.sleep(0.05)
+        if not q: raise SystemExit("QMP soketine baglanilamadi")
+        deadline = time.time() + 80
+        while time.time() < deadline:
+            txt = read_ser()
+            if b"[I3] compositor ready" in txt: break
+            if b"TRAP" in txt: break
+            time.sleep(0.1)
+        txt = read_ser()
+        check("syscall tablosu 136/136", b"syscall table 136/136 [PASS]" in txt)
+        check("GUI e1000 ag hazir", b"GUI network e1000 ready" in txt, txt[-800:])
+        t = T(q)
+        def wait_new(pat, needle=None, timeout=25.0):
+            base = read_ser().count(pat)
+            end = time.time() + timeout
+            while time.time() < end:
+                txt = read_ser()
+                if txt.count(pat) > base and (needle is None or needle in txt): return txt
+                if b"TRAP" in txt: break
+                time.sleep(0.08)
+            return read_ser()
+        def wait_seen(needle, timeout=25.0):
+            end = time.time() + timeout
+            txt = read_ser()
+            while time.time() < end:
+                if needle in txt: return txt
+                if b"TRAP" in txt: break
+                time.sleep(0.05)
+                txt = read_ser()
+            return txt
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --version")
+        txt = wait_log(b"[CURL] wcurl64 1.0", 20, 1)
+        check("curl --version ozellik raporu",
+              b"[CURL] wcurl64 1.0" in txt and
+              b"ECDHE-RSA" in txt and b"RSA-AES128-GCM-SHA256" in txt and
+              b"ECDSA-P256" in txt and b"Ed25519" in txt and
+              b"ChaCha20-Poly1305" in txt and b"AES256-GCM-SHA384" in txt and
+              b"HPACK-Huffman" in txt and b"flow-control" in txt and
+              b"POST" in txt and b"redirect" in txt and
+              b"cookie" in txt and b"max-time" in txt and b"gzip" in txt, txt[-1000:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18443/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", body)
+        check("HTTPS GET (TLS1.2 ECDHE-RSA-AES128-GCM + CA/X.509)",
+              b"[CURL] HTTPS OK status=200" in txt and body in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -X POST -d ad=charos -H x-test:abc https://10.0.2.2:18443/echo")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"ECHO POST body=ad=charos x-test=abc")
+        check("HTTPS POST + ozel baslik + govde",
+              b"ECHO POST body=ad=charos x-test=abc" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -L https://10.0.2.2:18443/redirect")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", body)
+        check("HTTP 302 Location yonlendirme takibi (-L)",
+              b"[CURL] HTTPS OK status=200" in txt and body in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18443/chunked")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"charOS chunked")
+        check("TLS ALPN http/1.1 + HTTP chunked cozumleme",
+              b"charOS chunked" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --fail https://10.0.2.2:18443/missing")
+        txt = wait_new(b"[CURL] HTTP FAIL status=404")
+        check("HTTP 404 --fail hata durumu",
+              b"[CURL] HTTP FAIL status=404" in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18446/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", body)
+        check("TLS1.2 RSA-AES128-GCM fallback (ECDHE olmadan)",
+              b"[CURL] HTTPS OK status=200" in txt and body in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18447/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"<HTML>")
+        check("TLS 1.3 (X25519 + AES128-GCM-SHA256 + RSA-PSS CertificateVerify)",
+              b"[CURL] HTTPS OK status=200" in txt and b"<HTML>" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18452/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"Cipher    : TLS_CHACHA20_POLY1305_SHA256")
+        check("TLS 1.3 ChaCha20-Poly1305-SHA256 + X25519 + RSA-PSS",
+              b"[CURL] HTTPS OK status=200" in txt and
+              b"Cipher    : TLS_CHACHA20_POLY1305_SHA256" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18453/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"Cipher    : TLS_AES_256_GCM_SHA384")
+        check("TLS 1.3 AES-256-GCM-SHA384 + X25519 + RSA-PSS",
+              b"[CURL] HTTPS OK status=200" in txt and
+              b"Cipher    : TLS_AES_256_GCM_SHA384" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18449/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"ECDSA13-OK")
+        check("TLS 1.3 ECDSA P-256 sertifika + ecdsa_secp256r1_sha256 CertificateVerify",
+              b"[CURL] HTTPS OK status=200" in txt and b"ECDSA13-OK" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18450/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"ED25519-13-OK")
+        check("TLS 1.3 Ed25519 sertifika + ed25519 CertificateVerify",
+              b"[CURL] HTTPS OK status=200" in txt and b"ED25519-13-OK" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --http2 https://10.0.2.2:18448/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"HTTP2-OK")
+        check("HTTP/2 (ALPN h2) GET + HEADERS/DATA frame",
+              b"HTTP2-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --http2 -X POST -d h2body https://10.0.2.2:18448/echo")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"HTTP2-OK h2body")
+        check("HTTP/2 POST + DATA frame govdesi",
+              b"HTTP2-OK h2body" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --http2 https://10.0.2.2:18451/hpack")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"HPACK-OK")
+        time.sleep(0.6)
+        check("HTTP/2 HPACK Huffman + dinamik tablo + PUSH_PROMISE/multiplexing",
+              b"[CURL] HTTPS OK status=200" in txt and b"HPACK-OK" in txt and
+              b"PUSHED" not in txt and H2_STATS.get("hpack_sent") == 1 and
+              H2_STATS.get("window_updates", 0) >= 1, txt[-1600:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --http2 -X POST -d flow123 https://10.0.2.2:18451/flow")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"FLOW-OK flow123")
+        time.sleep(0.5)
+        check("HTTP/2 akis kontrolu (INITIAL_WINDOW_SIZE=1 + WINDOW_UPDATE + parcali DATA)",
+              b"FLOW-OK flow123" in txt and H2_STATS.get("flow_frames") == 7 and
+              H2_STATS.get("flow_body") == b"flow123" and
+              H2_STATS.get("settings_ack", 0) >= 1 and
+              H2_STATS.get("window_updates", 0) >= 1, txt[-1600:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --cookie-jar /tmp/cj.txt https://10.0.2.2:18443/setcookie")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"COOKIE-SET")
+        check("cookie jar kaydetme (Set-Cookie -> /tmp/cj.txt)",
+              b"[CURL] HTTPS OK status=200" in txt and b"COOKIE-SET" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -b /tmp/cj.txt https://10.0.2.2:18443/getcookie")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"COOKIE-ECHO sid=abc123; theme=dark")
+        check("cookie jar yukleme + Cookie istek basligi",
+              b"COOKIE-ECHO sid=abc123; theme=dark" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -L https://10.0.2.2:18443/cookie-redirect")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"COOKIE-ECHO hop=one")
+        check("Set-Cookie + 302 yonlendirme sonrasi cerez aktarimi (-L)",
+              b"COOKIE-ECHO hop=one" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -b lit=7 https://10.0.2.2:18443/getcookie")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"COOKIE-ECHO lit=7")
+        check("literal cookie verisi (-b ad=deger)",
+              b"COOKIE-ECHO lit=7" in txt, txt[-1500:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --compressed https://10.0.2.2:18443/gzip")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", GZIP_BODY)
+        check("gzip Content-Encoding inflate (--compressed + Accept-Encoding: gzip)",
+              b"[CURL] HTTPS OK status=200" in txt and GZIP_BODY in txt, txt[-1800:])
+        t0 = time.time()
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --max-time 2 https://10.0.2.2:18454/")
+        txt = wait_new(b"[CURL] FAIL code=-13", timeout=15.0)
+        dt = time.time() - t0
+        check("--max-time 2 zaman asimi (code=-13, poll tabanli)",
+              b"[CURL] FAIL code=-13" in txt and dt < 9.0,
+              f"dt={dt:.2f} " + repr(txt[-800:]))
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18455/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"EC-CA-LEAF-OK")
+        check("TLS 1.3 ECDSA P-256 CA ile imzali yaprak sertifika",
+              b"[CURL] HTTPS OK status=200" in txt and b"EC-CA-LEAF-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18456/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"ED-CA-LEAF-OK")
+        check("TLS 1.3 Ed25519 CA ile imzali yaprak sertifika",
+              b"[CURL] HTTPS OK status=200" in txt and b"ED-CA-LEAF-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18457/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"CHAIN-LEAF-OK")
+        check("TLS 1.3 tam sertifika zinciri (RSA kok -> EC ara -> RSA yaprak)",
+              b"[CURL] HTTPS OK status=200" in txt and b"CHAIN-LEAF-OK" in txt, txt[-1600:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18459/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"EC-CA-TLS12-OK")
+        check("TLS 1.2 ECDSA CA ile imzali yaprak sertifika",
+              b"[CURL] HTTPS OK status=200" in txt and b"EC-CA-TLS12-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18458/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18458/"
+        txt = wait_seen(want)
+        check("eksik ara sertifika zinciri reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ec-ca.pem https://10.0.2.2:18455/")
+        txt = wait_new(b"[CURL] HTTPS OK status=200", b"EC-CA-LEAF-OK")
+        check("--ca EC-only PEM tek kok CA yukleme",
+              b"[CURL] HTTPS OK status=200" in txt and b"EC-CA-LEAF-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ec-ca.pem https://10.0.2.2:18443/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18443/"
+        txt = wait_seen(want)
+        check("--ca EC-only PEM RSA kok zincirini reddeder", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18460/")
+        txt = wait_seen(b"SAN-ONLY-OK")
+        check("SAN IP eslesmesi (CN farkli olsa da kabul)",
+              b"[CURL] HTTPS OK status=200" in txt and b"SAN-ONLY-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18461/")
+        want = b"[CURL] FAIL code=-15 url=https://10.0.2.2:18461/"
+        txt = wait_seen(want)
+        check("SAN IP uyusmazligi CN dogru olsa da reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18462/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18462/"
+        txt = wait_seen(want)
+        check("suresi dolmus sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18463/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18463/"
+        txt = wait_seen(want)
+        check("henuz gecerli olmayan sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18464/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18464/"
+        txt = wait_seen(want)
+        check("CA:FALSE ara sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18465/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18465/"
+        txt = wait_seen(want)
+        check("keyCertSign olmayan ara sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18466/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18466/"
+        txt = wait_seen(want)
+        check("pathLen:0 ihlali reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
+        txt2 = wait_seen(want)
+        check("guvenilmeyen sertifika reddi", want in txt2, txt2[-800:])
+        print(f"toplam kontrol: {checks}, hata: {fails}")
+        if fails: raise SystemExit(1)
+        print("SONUC: HTTPS QMP TEST PASS")
+    finally:
+        if q: q.close()
+        try: tls13srv.terminate(); tls13srv.wait(timeout=2)
+        except Exception:
+            try: tls13srv.kill()
+            except Exception: pass
+        try: chacha13srv.terminate(); chacha13srv.wait(timeout=2)
+        except Exception:
+            try: chacha13srv.kill()
+            except Exception: pass
+        try: aes25613srv.terminate(); aes25613srv.wait(timeout=2)
+        except Exception:
+            try: aes25613srv.kill()
+            except Exception: pass
+        try: proc.terminate(); proc.wait(timeout=3)
+        except Exception:
+            try: proc.kill()
+            except Exception: pass
+
+if __name__ == "__main__":
+    main()

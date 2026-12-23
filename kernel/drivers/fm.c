@@ -114,30 +114,29 @@ static int fm_dnd_drop(int target_row, const char* path) {
     if (target_row < 0 || target_row >= row_count) return -1;
     char dest[FS_MAX_PATH];
     dest[0] = 0;
-    /* hedef klasör yolu: /klasor veya /yol/klasor */
+    /* hedef klasör yolu: /klasor veya /yol/klasor (sınırlı ekleme) */
     if (strcmp(fm_path, "/") == 0) {
-        strcpy(dest, "/");
-        strcat(dest, rows[target_row].name);
+        strlcpy(dest, "/", sizeof(dest));
+        strlcat(dest, rows[target_row].name, sizeof(dest));
     } else {
-        strcpy(dest, fm_path);
-        strcat(dest, "/");
-        strcat(dest, rows[target_row].name);
+        strlcpy(dest, fm_path, sizeof(dest));
+        strlcat(dest, "/", sizeof(dest));
+        strlcat(dest, rows[target_row].name, sizeof(dest));
     }
     /* kaynak tam yol: fm_path + / + file */
     char src[FS_MAX_PATH];
     if (strcmp(fm_path, "/") == 0) {
-        src[0] = 0;
-        strcat(src, "/");
-        strcat(src, path);
+        strlcpy(src, "/", sizeof(src));
+        strlcat(src, path, sizeof(src));
     } else {
-        strcpy(src, fm_path);
-        strcat(src, "/");
-        strcat(src, path);
+        strlcpy(src, fm_path, sizeof(src));
+        strlcat(src, "/", sizeof(src));
+        strlcat(src, path, sizeof(src));
     }
     char newpath[FS_MAX_PATH];
-    strcpy(newpath, dest);
-    strcat(newpath, "/");
-    strcat(newpath, path);
+    strlcpy(newpath, dest, sizeof(newpath));
+    strlcat(newpath, "/", sizeof(newpath));
+    strlcat(newpath, path, sizeof(newpath));
     return chfs_move(src, newpath);
 }
 

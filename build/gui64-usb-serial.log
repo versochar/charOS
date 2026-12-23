@@ -1,0 +1,56 @@
+[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;042;160t[2J[001;001H[2J[001;001H[8;056;240t[2J[001;001HBdsDxe: loading Boot0002 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-1" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x0,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-1" from PciRoot(0x0)/Pci(0x3,0x0)/USB(0x0,0x0)
+charOS 64-bit UEFI loader (PIE+KASLR)
+kernel64.elf ok=585720B
+gui.mode bayragi=1 (etkilesimli)
+i3.conf bundle entries=92 bytes=1204221
+KASLR base=0x000000000da00000
+relocs=117
+kernel64 yerlesti 0x000000000da00000..0x000000000dfe8000 entry=0x000000000da00000
+SMP MADT lapic_count=2
+GOP 1920x1080 modu secildi
+charOS64 UEFI loader + kernel64
+KASLR=0x000000000da00000
+GOP fb=0x0000000080000000 1920x1080 pitch=7680
+ExitBootServices + long mode'a gecis...
+
+K[64] charOS-64 kernel: UEFI -> long mode boot
+[K64] long mode (EFER.LMA+LME) [PASS]
+[K64] KASLR load base=0x000000000DA00000 reloc=ok [PASS]
+[K64] bootinfo magic OK; mmap entries=28
+[K64] kernel image=0x000000000DA00000..0x000000000DFE7008 size=6044 KB
+[K64] pmm64 total=247835 free=247677
+[K64] pmm64 alloc/free/pattern [PASS]
+[K64] paging64 identity map (2MB pages) + NX [PASS]
+[K64] mapped RAM limit=0x0000000040000000
+[K64] FPU/SSE context enabled (fxsave/fxrstor per task)
+[K64] paging64 multi-PT user map [PASS]
+[K64] GUI blob spawn/multi-page CR3 [PASS]
+[K64] gfx64 framebuffer PAT WC mapping
+[K64] hw validation build 32AV
+[K64] GOP framebuffer console ready 1920x1080 base=0x0000000080000000
+[K64] gfx64 backbuffer 1920x1080 pages=2025 [PASS]
+[K64] gdt64/tss64 (ltr=0x18) [PASS]
+[K64] #BP caught by IDT64 handler, resuming
+[K64] idt64 exception (#BP) round-trip [PASS]
+[K64] syscall64 MSRs (STAR/LSTAR/SFMASK/SCE) [PASS]
+[K64] syscall table 136/136 [PASS]
+[K64] timer PIC-PIT IRQ0 100Hz [PASS]
+[K64] input64 init ps2 mouse=1 keyboard=1
+[K64] SMP MADT cpu_ids=2 AP online=1 jobs=2 [PASS]
+[K64] SMP per-CPU GDT/TSS+AP jobs [PASS]
+[K64] SMP AP LAPIC timer ticks [PASS] bus=997MHz target=250Hz
+[K64] SMP AP preemptive ctx switch [PASS]
+[K64] i3 config bundle /boot/i3.conf -> /etc/i3/config bytes=1204221 entries=92
+[K64] GUI USB probe xhci=1 err=0
+[HW] xHCI dev0 port=1 slot=1 speed=4 vid=0x00000000000046F4 pid=0x0000000000000001 class=0
+[K64] GUI USB xhci enumerate=1 err=0 ports=8
+[K64] tmpfs persistent backing ram-only
+[K64] GUI interactive ready (i3 4.25-charOS; Super+Return terminal, Super+d launcher)
+[I3] gpucomp64 2d/3d rasterizer ready 1920x1080
+[I3] x11 protocol server ready
+[WL64] term client up
+[I3] config file /etc/i3/config bindings=64 rules=1 assigns=1 includes=1 lines=76 errors=0
+[I3] compositor ready
+[I3] window mapped
+[K64] gfx64 vsync enabled (VGA retrace)

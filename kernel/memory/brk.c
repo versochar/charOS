@@ -5,6 +5,9 @@
 #include <core/spinlock.h>
 #include <drivers/serial.h>
 #include <string.h>
+#include <core/cpu_sec.h>
+#include <core/aslr.h>
+#include <core/krand.h>
 
 /* 14A: program break. Büyüyen sayfalar hemen alloc+map+zero yapılır
  * (is_user_buf_valid map edilmiş sayfa ister). Küçülmede sayfalar iade. */
@@ -18,12 +21,13 @@ uint32_t sys_brk(uint32_t new_brk) {
     uint32_t flags;
     spin_lock_irqsave(&brk_lock, &flags);
     if (cur->brk_base == 0) {
-        cur->brk_base = BRK_BASE;
-        cur->brk_cur = BRK_BASE;
+        /* 3G: ASLR — her görev/exec için rastgele 4KB hizalı heap tabanı */
+        cur->brk_base = aslr_brk_base(krand_next());
+        cur->brk_cur = cur->brk_base;
     }
     uint32_t old = cur->brk_cur;
     if (new_brk == 0) { spin_unlock_irqrestore(&brk_lock, flags); return old; }
-    if (new_brk < BRK_BASE || new_brk > BRK_MAX) {
+    if (new_brk < cur->brk_base || new_brk > BRK_MAX) {
         spin_unlock_irqrestore(&brk_lock, flags);
         return old;
     }
@@ -35,9 +39,12 @@ uint32_t sys_brk(uint32_t new_brk) {
                 uint32_t f = pmm_alloc_frame();
                 if (!f) break;
                 paging_map_in_space(cur->cr3, va, f,
-                                    PAGE_PRESENT | PAGE_RW | PAGE_USER);
+                                    PAGE_PRESENT | PAGE_RW | PAGE_USER | PAGE_NX);
                 task_add_region(cur, va, 1);
+                /* 3C: SMAP — kullanıcı sayfasını CPL0'dan sıfırlama (AC=1) */
+                cpu_sec_stac();
                 memset((void*)va, 0, 0x1000);
+                cpu_sec_clac();
             }
             va += 0x1000;
         }

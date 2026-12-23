@@ -21,6 +21,9 @@ typedef unsigned int uint32_t;
 #define SYS_DFLOAD 134
 #define SYS_NANOSLEEP 16
 #define SYS_EXIT 0
+#define SYS_UPTIME 145
+#define SYS_REBOOT 170
+#define SYS_SHUTDOWN 171
 #define O_RDONLY 1
 #define O_WRONLY 2
 #define O_CREATE 4
@@ -151,7 +154,7 @@ static void hist_push(const char* line) {
 }
 static char lsbuf[1024];
 static char sh_cwd[128] = "/";
-static const char* builtins[] = { "echo", "help", "exit", "jobs", "wait", "kill", "fg", "export", "sleep", "desktop", "console", "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "cp", "mv", "clear", "ps", "uname", 0 };
+static const char* builtins[] = { "echo", "help", "exit", "jobs", "wait", "kill", "fg", "export", "sleep", "desktop", "console", "ls", "pwd", "cd", "mkdir", "rmdir", "touch", "rm", "cp", "mv", "clear", "ps", "uname", "uptime", "free", "reboot", "shutdown", "poweroff", 0 };
 /* 19J: öneke uyan adayları topla (builtin + LSDIR). Dönüş: aday sayısı. */
 static int tab_collect(const char* word, char out[][64], int maxc) {
     int nc = 0;
@@ -332,7 +335,8 @@ static int try_builtin(char* argv[], int argc, int in_child) {
             puts("  export NAME=val / export / desktop / console\n");
             puts("  ls [path] / pwd / cd path / mkdir path / rmdir path\n");
             puts("  touch path / rm path / cp src dst / mv src dst\n");
-            puts("  clear / ps / uname\n");
+            puts("  clear / ps / uname / uptime / free\n");
+            puts("  reboot / shutdown (CAP_SYS_ADMIN)\n");
         puts("ops: | > >> < ; && || & $VAR $? history(TAB/arrows)\n");
         return 0;
     }
@@ -435,6 +439,33 @@ static int try_builtin(char* argv[], int argc, int in_child) {
     if (!strcmp(argv[0], "uname")) {
         puts("charOS 0.19 kernel on i386\n");
         return 0;
+    }
+    if (!strcmp(argv[0], "uptime")) {
+        uint32_t s = syscall(SYS_UPTIME, 0, 0, 0);
+        puts("up "); sh_putdec(s); puts(" s\n");
+        return 0;
+    }
+    if (!strcmp(argv[0], "free")) {
+        int fd = (int)syscall(SYS_OPEN, (uint32_t)"/proc/mem", O_RDONLY, 0);
+        if (fd < 0) { puts("free: /proc/mem yok\n"); return 1; }
+        char b[256]; int n;
+        while ((n = (int)syscall(SYS_READ, (uint32_t)fd, (uint32_t)b, sizeof(b) - 1)) > 0) {
+            b[n] = 0; puts(b);
+        }
+        syscall(SYS_CLOSE, (uint32_t)fd, 0, 0);
+        return 0;
+    }
+    if (!strcmp(argv[0], "reboot")) {
+        puts("yeniden baslatiliyor...\n");
+        syscall(SYS_REBOOT, 0, 0, 0);
+        puts("reboot: yetki yok (CAP_SYS_ADMIN)\n");
+        return 1;
+    }
+    if (!strcmp(argv[0], "shutdown") || !strcmp(argv[0], "poweroff")) {
+        puts("kapatiliyor...\n");
+        syscall(SYS_SHUTDOWN, 0, 0, 0);
+        puts("shutdown: yetki yok (CAP_SYS_ADMIN)\n");
+        return 1;
     }
     if (!strcmp(argv[0], "exit")) {
         int code = (argc > 1) ? sh_atoi(argv[1]) : 0;

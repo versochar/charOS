@@ -4,13 +4,14 @@
 #include <drivers/vga.h>
 #include <drivers/serial.h>
 #include <string.h>
+#include <core/aslr.h>
+#include <core/krand.h>
 
 /* userprog blob (embed_userprog.s'den) */
 extern uint8_t userprog_start[];
 extern uint8_t userprog_end[];
 
 #define USER_CODE_BASE  0x1000000   /* 16MB */
-#define USER_STACK_BASE 0x1400000   /* 20MB - stack aşağı büyür */
 #define USER_STACK_SIZE 0x4000      /* 16KB */
 
 /* 13A: ELF veya flat - userprog blob'u ELF ise ELF olarak yükle */
@@ -38,6 +39,10 @@ struct task* user_launch(void) {
         for (int i = 0; i < eh->e_phnum; i++) {
             struct elf32_phdr_u* ph = (struct elf32_phdr_u*)(userprog_start + eh->e_phoff + i*eh->e_phentsize);
             if (ph->p_type != 1) continue;
+            if ((ph->p_flags & 0x3) == 0x3) {
+                vga_puts("[13A] W^X: RWX segment reddedildi\n");
+                continue; /* güvenlik: RWX segment yüklenmez */
+            }
             uint32_t vaddr = ph->p_vaddr;
             uint32_t memsz = ph->p_memsz;
             uint32_t filesz = ph->p_filesz;
@@ -47,7 +52,10 @@ struct task* user_launch(void) {
                 uint32_t va = (vaddr & ~0xFFF) + p*0x1000;
                 uint32_t frame = pmm_alloc_frame();
                 if (!frame) { vga_puts("[6B] OOM elf\n"); for(;;) asm volatile("cli;hlt"); }
-                paging_map_in_space(cr3, va, frame, PAGE_USER | PAGE_RW);
+                uint32_t mflags = PAGE_USER;
+                if (ph->p_flags & 0x2) mflags |= PAGE_RW | PAGE_NX;
+                else if (!(ph->p_flags & 0x1)) mflags |= PAGE_NX;
+                paging_map_in_space(cr3, va, frame, mflags);
                 void* dst = paging_scratch_phys(frame);
                 memset(dst, 0, 0x1000);
                 uint32_t file_start = offset + p*0x1000;
@@ -79,17 +87,19 @@ struct task* user_launch(void) {
         entry = USER_CODE_BASE;
     }
 
-    // User stack: 16KB, USER|RW, 20MB'de
+    // 3G: ASLR — rastgele 4KB hizalı yığın tabanı (NX)
+    uint32_t stack_base = aslr_stack_base(krand_next());
     uint32_t stack_pages = USER_STACK_SIZE / 0x1000;
     for (uint32_t i = 0; i < stack_pages; i++) {
         uint32_t frame = pmm_alloc_frame();
         if (!frame) { vga_puts("[6B] OOM stack\n"); for(;;) asm volatile("cli;hlt"); }
-        paging_map_in_space(cr3, USER_STACK_BASE + i*0x1000, frame, PAGE_USER | PAGE_RW);
+        paging_map_in_space(cr3, stack_base + i*0x1000, frame, PAGE_USER | PAGE_RW | PAGE_NX);
         void* dst = paging_scratch_phys(frame);
         memset(dst, 0, 0x1000);
     }
-    uint32_t user_esp = USER_STACK_BASE + USER_STACK_SIZE;
-    task_add_region(t, USER_STACK_BASE, stack_pages);
+    uint32_t user_esp = stack_base + USER_STACK_SIZE;
+    task_add_region(t, stack_base, stack_pages);
+    t->user_stack_base = stack_base;
 
     // task_create_user varsayılanları ezip gerçek user state'i doldur
     t->user_esp = user_esp;

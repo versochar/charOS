@@ -70,6 +70,82 @@
 #define SYS_DOCDESC 167   /* 29.4: syscall açıklaması (nr, buf, max) -> len / -1 */
 #define SYS_AUTH 168      /* 37.3: kimlik doğrulama -> 0 ok / -1 ret */
 #define SYS_CAPAUDIT 169  /* 37.7: capability denetim log oku (idx, out_3) -> 0/-1 */
+#define SYS_REBOOT 170    /* 30C: yeniden başlat (CAP_SYS_ADMIN) -> dönmez */
+#define SYS_SHUTDOWN 171  /* 30C: kapat (CAP_SYS_ADMIN) -> dönmez */
+/* 1.2/1.3 VFS syscall arayüzü (vfs_core + chfs/diskfs adaptörleri) */
+#define SYS_VOPEN   172   /* (path, flags) -> vfs fd (>=32) / -1 */
+#define SYS_VREAD   173   /* (fd, buf, len) -> bayt / -1 */
+#define SYS_VWRITE  174   /* (fd, buf, len) -> bayt / -1 */
+#define SYS_VCLOSE  175   /* (fd) -> 0 / -1 */
+#define SYS_VMKDIR  176   /* (path, mode) -> 0 / -1 */
+#define SYS_VUNLINK 177   /* (path) -> 0 / -1 */
+#define SYS_VRMDIR  178   /* (path) -> 0 / -1 */
+#define SYS_VLIST   179   /* (path, buf, max) -> "ad\n" bayt / -1 */
+#define SYS_VSTAT   180   /* (path, out5[5]) -> 0 / -1 */
+#define SYS_VMOUNT  181   /* (path, fstype: 0=chfs 1=diskfs) -> 0 / -1 */
+#define SYS_VUMOUNT 182   /* (path) -> 0 / -1 */
+#define SYS_MNTNS_UNSHARE 183 /* () -> yeni namespace id / -1 */
+/* 5.2 soket syscall'ları (fd tablosu üzerinden; FD_SOCKET) */
+#define SYS_SOCKET  184   /* (domain, type, proto) -> fd / -1 */
+#define SYS_BIND    185   /* (fd, port, ip) -> 0 / -1 */
+#define SYS_LISTEN  186   /* (fd, backlog) -> 0 / -1 */
+#define SYS_ACCEPT  187   /* (fd) -> yeni fd / -1 */
+#define SYS_CONNECT 188   /* (fd, ip, port) -> 0 / -1 */
+#define SYS_SEND    189   /* (fd, buf, len) -> bayt / -1 */
+#define SYS_RECV    190   /* (fd, buf, len) -> bayt / -1 */
+#define SYS_MPROTECT 191  /* (addr, len, prot) -> 0 / -1 (W^X) */
+#define SYS_SECCOMP_SET 192 /* (uprog, len) -> 0 / -1 */
+#define SYS_SECCOMP_ON  193 /* () -> 0 / -1 (girisdönüşsüz) */
+#define SYS_LSM_RULE    195 /* (path, ops, allow) -> 0 / -1 (root) */
+#define SYS_LSM_CLEAR   196 /* () -> 0 / -1 (root) */
+/* 5.2c: soket poll/select (hazir olay bekleme) */
+#define SYS_POLL    197   /* (upfds: 8B {int32 fd; int16 events; int16 revents}, nfds, timeout_ms) */
+#define SYS_SELECT  198   /* (u{rmask,wmask}, nfds, timeout_ms) -> hazir fd sayisi */
+#define SYS_FCNTL   199   /* 5.2e: (fd, cmd: 0=get 1=set, flags) O_NONBLOCK */
+#define SYS_SENDTO  200   /* 5.2f: (fd, ubuf, u{len,ip,port}) UDP sendto */
+#define SYS_RECVFROM 201  /* 5.2f: (fd, ubuf, u{len,ip,port}) UDP recvfrom */
+#define SYS_SELECT64 202  /* 5.2h: (u{4x32 mask}, nfds<=64, timeout_ms) 64 fd select */
+#define SYS_LSM_TASK_RULE 203 /* 3D++: (label, prefix, ops | (allow<<8)) root */
+#define SYS_LSM_LABEL 204     /* 3D++: (label) root; görev domain etiketi */
+#define SYS_LSM_CONTEXT 205   /* 3D+++: (role, type, _) root; "role:type" etiketi */
+#define SYS_SECCOMP_MAP_CREATE 206 /* (kind, max_entries, _) -> map id / -1 */
+#define SYS_SECCOMP_MAP_SET    207 /* (id, key, value) -> 0 / -1 */
+#define SYS_SECCOMP_MAP_GET    208 /* (id, key, u32 out) -> 0 / -1 */
+#define SYS_LSM_TRANS_RULE     209 /* (from_ctx, path_prefix, to_ctx) root; EXEC gecisi */
+#define SYS_LSM_TRANS_APPLY    210 /* (path, ops, _) -> 1 uygulandi / 0 yok / -1 */
+#define SYS_LSM_MLS_SET        211 /* (level, cats, _) root; gorev MLS seviyesi */
+#define SYS_LSM_MLS_PATH       212 /* (prefix, level, cats) root; yol MLS etiketi */
+#define SYS_SECCOMP_EVENT_GET  213 /* (uout24, _, _) -> count(0 if uout=0)/1 olay/0 bos/-1 */
+/* 1.4: VFS POSIX tarzi ACL (12B giris: tag,id,perm) */
+#define SYS_VACL_SET           214 /* (path, entries, count) -> 0 / -1 (owner/root) */
+#define SYS_VACL_GET           215 /* (path, out, max_entries) -> count / -1 */
+/* 3F+++++: bloklayan seccomp notify/trace supervisor mekanizmasi */
+#define SYS_SECCOMP_SUPERVISOR  216 /* (enable) -> 0 / -1 (root) */
+#define SYS_SECCOMP_EVENT_WAIT  217 /* (out28) -> 1 olay / -1 (bloklayan) */
+#define SYS_SECCOMP_EVENT_REPLY 218 /* (id, action, value) -> 0 / -1 (root) */
+#define SYS_SECCOMP_ATTACH      219 /* (tracee_pid, _, _) -> 0 / -1 (per-task listener) */
+#define SYS_SECCOMP_EVENT_CANCEL 220 /* (id, _, _) -> 0 / -1 (pending/delivered iptal) */
+#define SYS_PTRACE_GETREGS      221 /* (pid, out_regs, _) -> 0 / -1 */
+#define SYS_PTRACE_SETREGS      222 /* (pid, in_regs, _) -> 0 / -1 */
+#define SYS_PTRACE_PEEKDATA     223 /* (pid, addr, uout4) -> 0 / -1 */
+#define SYS_PTRACE_POKEDATA     224 /* (pid, addr, value) -> 0 / -1 */
+#define SYS_PTRACE_SINGLESTEP   225 /* (pid, enable, _) -> 0 / -1 */
+#define SYS_PTRACE_PEEKUSER     226 /* (pid, offset, uout4) -> 0 / -1; DR0-7 0..31, EFLAGS 32, GPR/ESP/EIP 36..68 */
+#define SYS_PTRACE_POKEUSER     227 /* (pid, offset, value) -> 0 / -1; DR0-3/DR6/DR7 + kullanici reg yaz */
+/* 1.4c: VFS xattr + default ACL */
+#define SYS_VXATTR_SET   228 /* (path, name, u{val,len}) -> 0 / -1 */
+#define SYS_VXATTR_GET   229 /* (path, name, u{out,max}) -> len / -1 */
+#define SYS_VXATTR_LIST  230 /* (path, out, max) -> NUL ayrik bayt / -1 */
+#define SYS_VXATTR_REMOVE 231 /* (path, name, _) -> 0 / -1 */
+#define SYS_VACL_DEF_SET 232 /* (path, entries, count) -> 0 / -1 */
+#define SYS_VACL_DEF_GET 233 /* (path, out, max) -> count / -1 */
+/* 3D+++++: MLS range + SELinux TE + AppArmor profil modu */
+#define SYS_LSM_MLS_RANGE_PATH 234 /* (prefix, lo, hi) root */
+#define SYS_LSM_MLS_RANGE_SET  235 /* (lo, hi, _) root; gorev MLS range */
+#define SYS_LSM_MLS_RANGE_GET  236 /* (out{lo,hi}, _, _) */
+#define SYS_LSM_TE_RULE        237 /* (subj_type, obj_type, ops|allow<<8) root */
+#define SYS_LSM_PATH_TYPE      238 /* (prefix, obj_type, _) root */
+#define SYS_LSM_PROFILE_MODE   239 /* (label, mode 0=enforce 1=complain, _) root */
 /* 22.2: capability bitleri process/cap.h'e taşındı (tek doğruluk kaynağı) */
 #include <process/cap.h>
 #define WNOHANG 1         /* 19G: waitpid bloklanmadan yokla */

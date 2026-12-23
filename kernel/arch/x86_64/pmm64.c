@@ -77,7 +77,11 @@ u64 pmm64_alloc_frame(void) {
 void pmm64_free_frame(u64 frame) {
     u64 f = frame / PMM64_FRAME;
     if (!pmm64_ready || f >= PMM64_MAX_FRAMES) return;
-    if (bit_get(f)) { bit_clear(f); pmm64_free++; }
+    if (bit_get(f)) {
+        /* 31AM: AP'lerde es zamanli reap icin atomik bit temizleme/sayim */
+        __atomic_fetch_and(&pmm64_bitmap[f >> 6], ~(1ULL << (f & 63)), __ATOMIC_SEQ_CST);
+        __atomic_fetch_add(&pmm64_free, 1ULL, __ATOMIC_SEQ_CST);
+    }
 }
 
 u64 pmm64_free_frames(void) { return pmm64_free; }

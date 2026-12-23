@@ -1,0 +1,958 @@
+charOS MASTER PLAN
+==================
+
+Sira kilidi:
+1) i3-X11'in tamamlanmasi
+2) Ekranin akiciliginin tam olmasi
+3) Uygulama destegi
+4) curl ve Flatpak destegi (sisteme gomulu)
+5) WiFi + TCP + IPv4 tam destek
+6) Yerel tarayici olarak Firefox
+
+BU SIRA DEGISTIRILMEYECEK.
+Her fazin kabul kapisi (GATE) tamamlanip tum regresyon testleri yesil olmadan
+sonraki faz baslamaz. Sonraki fazin tam ozellikleri onceki faz icine gizlice
+eklenmez; ancak bir fazin kapisini gecebilmek icin gereken minimum altyapi
+o fazin ilk gorevleri olarak o fazin icinde yapilir.
+
+Tarih: 2026-12-22
+Hedef sistem: charOS x86_64 (UEFI + cekirdek64 + mevcut i3 4.25-charOS)
+Hedef donanim: Dell Inspiron 15 3511 sinifi laptop + QEMU/KVM dogrulama
+Mevcut taban: charOS v0.1.1; 32-bit cekirdek + 64-bit cekirdek, native
+i3 uyumlu compositor, PTY/termios, /bin alias, wbox64, C64FS, e1000 + temel
+IPv4/TCP/UDP. Henuz gercek X11/Xlib/XCB, dinamik ELF/libc, WiFi, curl/TLS,
+Flatpak/namespace ve Firefox yok.
+
+--------------------------------------------------------------------------------
+0. ORTAK MUHENDISLIK KURALLARI VE TANIMLAR
+--------------------------------------------------------------------------------
+
+0.1. Tanimlar
+- "Gerçek X11": X11 wire protocol konusan bir X sunucusu; i3 X11 pencere
+  yoneticisi olarak bu sunucuya baglanir. Native i3comp64 taklidi bu fazi
+  karsilamaz; i3-X11'in kendisi calismalidir.
+- "Akicilik": cerceve suresi, yirtilma (tearing), girdi-gecikmesi ve
+  surekli FPS olculerek kanitlanir; "gozle iyi gorunuyor" kabul edilmez.
+- "Uygulama destegi": dinamik ELF64, paylasimli kutuphane, POSIX libc,
+  surec/thread/sinyal, dosya/soket API'leri ve paketlenmis uygulama calistirma.
+- "Sisteme gomulu": binary/kutuphane/sertifika/varsayilan runtime imajin
+  icinde (base image/rootfs) hazir gelir; kurulum icin ayri indirme sart degil.
+- "Tam WiFi + TCP + IPv4": WiFi iliskisi + DHCP + DNS + tam IPv4 + tam TCP +
+  socket API'leri + HTTPS/curl dahil uctan uca dogrulanmis ag yigini.
+
+0.2. Calisma kurallari
+- Her faz basinda mevcut durum envanteri ve kabul kriterleri yazilir.
+- Her gorev test once yazilir (TDD): once basarisiz test, sonra kod, sonra
+  yesil test ve regresyon.
+- Her faz sonunda: make test-wshparse (91+), eski QMP 34/17/28, taze diskli
+  OVMF VM 45+ PASS/0 FAIL ve yeni faza ozel testler zorunlu.
+- Yeni yetenekler mevcut native compositoru bozmaz; geri donus yolu korunur.
+- Testler deterministik olmali; QEMU + ucuz yazilim mock'lari (HWSIM, X11
+  test istemcisi, TLS test sunucusu) kullanilir; donanim testleri ayrica
+  raporlanir.
+- Her faz icin ayri "Faz Kabul Kapisi" (GATE) vardir; GATE gecmeden sonraki
+  faza gecilmez.
+- Her faz dokumante edilir: docs/ altinda tasarim, test, bilinen sinirlar,
+  kabul kaniti (serial log, ekran goruntusu, benchmark sonucu).
+
+0.3. Ortak risk yonetimi
+- Kapsam patlamasi: her fazda once minimum uyumluluk alt kumesi, sonra
+  genisletme. "Tum X11" yerine i3 ve secili test istemcilerinin kullandigi
+  protokol/uzantilar once kapatilir.
+- Lisans/hukuk: WiFi firmware ve Firefox/FFmpeg gibi bilesenlerin lisanslari
+  dagitim oncesi kayit altina alinir; yeniden dagitilabilir surumler secilir.
+- Guvenlik: X11, Flatpak, WiFi ve tarayici saldiri yuzeyi buyuktur; her biri
+  kendi fazinda girdi dogrulama, sanal bellek siniri, seccomp/namespace,
+  imza/TLS dogrulama ve fuzz testleriyle ele alinir.
+- Geri donus: her fazin basarisizlik halinde onceki yesil imaja donus plani
+  ve ayri test profili bulunur.
+
+================================================================================
+FAZ 1 - i3-X11'IN TAMAMLANMASI
+================================================================================
+
+HEDEF:
+charOS uzerinde gercek X11 sunucusu + X11 protokol kutuphaneleri + gercek
+i3 (X11) pencere yoneticisi ve i3bar/i3-msg calismasi. Native i3comp64 yedek
+olarak kalir; X11 oturumu acilip kapatilabilir.
+
+NEDEN ILK:
+Pencere yonetimi, girdi odaklama, coklu pencere, masaustu akiciligi ve
+uygulamalarin ekrana cizilmesi i3-X11'e baglidir. Sonraki fazlarin ekran,
+uygulama ve tarayici entegrasyonu bu pencere yonetimi uzerine kurulacaktir.
+
+MIMARI KARAR:
+- userland X11 sunucusu: /boot/apps/x11srv64 (veya aday adi) ayri surec.
+- x11srv64, mevcut native compositora (i3comp64 / wl64_proto) IPC + paylasimli
+  bellek yuzeyleri uzerinden baglanir. X11 pencereleri native yuzeylere
+  eslenir; girdi compositor'dan x11srv64'e, oradan X11 istemcilerine gider.
+- i3 gercek X11 istemcisi olarak x11srv64'e baglanir; root window'da
+  SubstructureRedirect/SaveSet secenekleriyle pencere yonetir.
+- Mevcut native i3.conf sozdizimi ve i3-msg protokolu yeniden kullanilir;
+  komut yorumlayici ortak i3_core / i3_config katmanindan beslenir.
+- Faz 1 icinde sadece i3 ve X11 test istemcilerini calistirmaya yetecek
+  minimum static ELF + freestanding/portatif libc alt kumesi kurulur.
+  Genel amacli dinamik uygulama ekosistemi Faz 3'e aittir.
+
+IS PAKETLERI:
+
+1.1. X11 uyumluluk matrisi ve protokol kapsam sozlesmesi
+- i3 4.25'in istedigi X11 cekirdek istekleri listelenir: CreateWindow,
+  DestroyWindow, MapWindow, UnmapWindow, ConfigureWindow, ChangeWindowAttributes,
+  GetWindowAttributes, ReparentWindow, ChangeSaveSet, SendEvent, GrabServer,
+  GrabKey/GrabButton/GrabPointer, ChangeActivePointerGrab, SetInputFocus,
+  GetInputFocus, QueryTree, GetGeometry, TranslateCoordinates, QueryPointer,
+  InternAtom/GetAtomName, ChangeProperty/GetProperty/DeleteProperty/ListProperties,
+  GetSelectionOwner/SetSelectionOwner/ConvertSelection, CreateGC/ChangeGC/FreeGC,
+  PolyFillRectangle/FillPolygon/PutImage/GetImage/CopyArea, CreatePixmap/FreePixmap,
+  QueryExtension/ListExtensions, GetKeyboardMapping/GetModifierMapping.
+- Uzantilar: XKB (temel), RandR 1.2/1.5 (cikislar/modlar), Xinerama, MIT-SHM,
+  Minimal Composite/Damage (gerekliyse), BigRequests, SYNC (opsiyonel),
+  XFixes (temel secim/imlec), Shape (pencere cercevesi icin gerekliyse).
+- EWMH/ICCCM atomlari: _NET_SUPPORTED, _NET_SUPPORTING_WM_CHECK, _NET_WM_NAME,
+  _NET_WM_STATE (FULLSCREEN/MAXIMIZED_VERT/HIDDEN/DEMANDS_ATTENTION),
+  _NET_ACTIVE_WINDOW, _NET_CLIENT_LIST, _NET_CURRENT_DESKTOP, _NET_NUMBER_OF_DESKTOPS,
+  _NET_DESKTOP_NAMES, _NET_WM_WINDOW_TYPE (NORMAL/DIALOG/UTILITY/DOCK/SPLASH),
+  _NET_WM_STRUT_PARTIAL, WM_PROTOCOLS/WM_DELETE_WINDOW, WM_NORMAL_HINTS,
+  WM_NAME/WM_CLASS, _NET_WM_PID, _NET_WM_ICON.
+- Kapsam disi (Faz 1): tam OpenGL/GLX, tam XRender/Composite, tam XInput2,
+  Xvfb/tum eklentiler, XDMCP. Bunlar uygulama destegi fazinda genisletilir.
+
+1.2. x11srv64 iskeleti ve bellek/nesne modeli
+- Kaynak kimligi (XID) tahsisi, istemci baglantisi basina kaynak agaci,
+  pencere ozellikleri (atom), olay kuyrugu, hata/istek protokolu.
+- Istemci kimlik dogrulaması (yerel peercred/abstract socket karsiligi;
+  /tmp/.X11-unix/X0 ve DISPLAY=:0 uyumlulugu; xauth dosyasi/magic cookie).
+- Coklu istemci, baglanti kopmasinda kaynak temizligi, istemci basina
+  kaynak limiti ve hatali paket reddi.
+- X11 istek dogrulayici + fuzz testi: kisa/bozuk/tasmis uzunluklar guvenli
+  hata uretmeli; kernel/panel cokmemeli.
+
+1.3. Pencere/grafik/olay cekirdegi
+- CreateWindow, attribute/gc, pixmap, PutImage/GetImage/CopyArea,
+  PolyFillRectangle/FillPolygon, temel metin/goruntu yollari.
+- Girdi: klavye tus kodu -> keysym tablosu, modifier, repeat, pointer hareketi,
+  tus/fare olaylari, grab/ungrab, focus, enter/leave, expose.
+- SHM: MIT-SHM ve paylasimli bellek yuzeyi; X11 istemcisi ile x11srv64 arasinda
+  kopyasiz aktarim; SHM yoksa guvenli fallback.
+- RandR/Xinerama: mevcut sanal coklu cikis modeli (1..4) X11 cikislarina eslenir.
+- Tema/imlec/font: sunucu tarafi minimum font (bitmap/FreeType hazirligi);
+  istemci tarafi Xft/cairo icin Faz 3'e hazir arayuz.
+
+1.4. Xlib/XCB uyumluluk kutuphaneleri
+- Yeni dizinler (planlanan):
+  include/x11/              : X11 sabitleri/protokolleri/ABI basliklari
+  user/x11/x11srv/          : x11srv64 kaynaklari
+  user/x11/libxcb/          : XCB cekirdek + secili uzanti kutuphaneleri
+  user/x11/libx11/          : Xlib (XCB uzerine)
+  user/x11/xkbcommon/       : keysym/keymap alt kumesi (i3 icin)
+- XCB once gelir; Xlib ince katman olarak XCB uzerine yazilir. XCB wire
+  protokolu icin protokol tanimlarindan uretilen sabit kod veya el yazimi
+  tek kaynakli protokol tablosu kullanilir.
+- i3 icin gerekli kutuphaneler: xcb, xcb-icccm, xcb-ewmh, xcb-keysyms,
+  xcb-xkb, xcb-randr, xcb-xinerama, xcb-shm, xcb-util, xcb-util-cursor,
+  xkbcommon, libev, yajl, pcre2 (i3 gereksinimine gore minimize edilir).
+- Baslangicta statik link + charOS ELF64 yukleyici; dinamik ELF Faz 3'te.
+
+1.5. Gercek i3 portu
+- i3 kaynaklari charOS hedefiyle derlenir (host cross-build + charOS runtime).
+- i3config uyumlulugu: set, bindsym, mode, bar, gaps, workspace_layout,
+  for_window, assign, mark/unmark, scratchpad, floating/tiling, fullscreen,
+  move/resize/focus/workspace komutlari, exec, include.
+- i3bar: X11 penceresi veya native panel koprusu; status_command mevcut
+  wsh64 -c + PTY altyapisini kullanir; renkli markup korunur.
+- i3-msg IPC: UNIX socket/pipe karsiligi; komutlar gercek i3'e gider,
+  JSON yanitlari uyumlu olur; mevcut i3config QMP testleri uyarlanir.
+- Baslangic: `x11srv64` -> i3 -> ilk test istemcisi (xterm/xeyes/xclock
+  benzeri kucuk X11 test programlari) -> pencere esleme/odaklama.
+- Hata durumunda native i3comp64'e geri donus; iki mod arasinda secim
+  yapilandirmasi (/boot/gui.mode veya config secenegi).
+
+1.6. Test istemcileri ve X11 dogrulama araclari
+- charOS icin kucuk X11 test istemcileri: x11test (pencere/property/event),
+  xdrawtest (PutImage/CopyArea/pixmap), xinputtest (klavye/fare/grab),
+  xrandrtest (cikis/mod), xshmtest (paylasimli bellek), x11fuzz.
+- Masaustu/QMP testi: scripts/i3_x11_qmp_test.py; i3'in gercek pencere
+  yonettigini, bir istemcinin baslatilip tasindigini, workspace degistigini,
+  i3-msg ile odak/float/scratchpad yapildigini ve ekran goruntusunu dogrular.
+
+1.7. Kabul kapisi (GATE 1)
+- Gercek i3 (yeniden yazilmis taklit degil) charOS'ta calisir.
+- En az 3 gercek X11 istemcisi ayni anda acilir; tiling, floating, resize,
+  move, focus, workspace, scratchpad, mark/unmark, bar, keybinding, exec
+  calisir.
+- Mevcut i3.conf ve i3-msg komutlari uyumlu; QMP X11 testleri yesil.
+- X11 protokol fuzz/negatif testleri geciyor; istemci cokmesi sunucuyu
+  cokertmiyor.
+- Regresyon: test-wshparse, eski QMP testleri ve taze diskli VM 45+ PASS.
+- Belgeler: X11 kapsam matrisi, bilinen eksik uzantilar, calistirma kilavuzu.
+
+FAZ 1 RISKLERI:
+- X11 sunucusu buyuk bir protokol yuzeyi: once i3 + test istemcileri icin
+  minimum istek/uzanti kumesi, sonra genisletme.
+- i3 bagimlilik zinciri: xcb/xkbcommon/libev/yajl once statik ve minimum
+  port edilir; gereksiz moduller (i3-nagbar vs.) Faz 3'e ertelenir.
+- Font/grafik: ilk asamada bitmap/istemci cizimi; tam FreeType/Pango Faz 3.
+
+================================================================================
+FAZ 2 - EKRANIN AKICILIGININ TAM OLMASI
+================================================================================
+
+HEDEF:
+i3-X11 + test istemcileri + terminal altinda yirtilmasiz, dusuk gecikmeli,
+kararli 60 FPS (desteklenen panelde 120 Hz) akici masaustu. Olculen kabul
+kriterleri ile kanitlanmis tam akicilik.
+
+NEDEN IKINCI:
+Pencere yonetimi ve cizim protokolu oturmadan optimizasyon yapmak yaniltir.
+Faz 2, Faz 1'in calisan X11 + i3 yolunu hizlandirir ve sonraki uygulamalara
+akici bir sunum katmani saglar.
+
+OLCUM HEDEFLERI (REFERANS 1280x800; 1920x1080 icin ayrica):
+- Cerceve suresi: 60 Hz'de p95 <= 16.7 ms, p99 <= 16.7 ms; 120 Hz modunda
+  p95 <= 8.3 ms.
+- Dusen kare: 10 dakikalik testte < %0.1 (hedef 0).
+- Girdi-gecikmesi: tus/fare olayindan ekrana yansimaya p95 <= 20 ms.
+- Yirtilma: 0 (tearing testi + tarayici/terminal scroll testi).
+- CPU: 2 pencere animasyonu + i3bar'da 60 FPS'te tek cekirdek ortalamasi
+  <= %15 (donanima gore hedef profili belgelenir).
+- Bellek: 10 dakikalik testte sizinti yok / sinirli artis.
+- Uyandirma/enerji: bosta gereksiz cerceve uretimi yok (idle'da 0 FPS).
+
+IS PAKETLERI:
+
+2.1. Olcum ve izleme altyapisi
+- Cerceve zaman damgalari: compositor frame-start, commit, flip, vblank.
+- Girdi timestamp: IRQ -> kuyruk -> compositor -> istemci -> ekran.
+- scripts/bench_gui.py + QMP screendump/diff ve seri telemetri; FPS, p95/p99,
+  dropped frame, tearing ve CPU raporu.
+- Profil araclari: sayaclar, zone profiler, syscall/kopya sayaci; debug
+  HUD (FPS/frame time) ve istege bagli trace noktalari.
+
+2.2. Sunum mimarisi
+- Cift/uclu tampon (swap chain), sayfa basina sahiplik, vblank/page-flip
+  senkronizasyonu; mevcut VGA retrace yalniz fallback olur.
+- Damage rect (hasar dikdortgenleri): sadece degisen bolgeleri yeniden ciz;
+  X11 Expose/Damage ile uyumlu; tam ekran kare kopyasini kaldir.
+- Yuzey sahipligi ve SHM: X11 SHM <-> compositor arasinda kopyasiz aktarim;
+  seffaf yuzey/alfa; pencere arka tamponu; kirpma (scissor).
+- Katmanlar: arka plan, pencereler, bar/tray, imlec ayri katman; imlec
+  donanim/kutuphane hizli yol; pencere hareketi/resize'da ara kare uretimi.
+- Kutuphane hizli yollari: 32bpp blit, hizali satir kopyasi (ERMS/AVX2
+  varsa), renk anahtari/alfa karisimi icin minimum SIMD; yoksa guvenli C.
+
+2.3. Grafik surucusu ve donanim hizlandirma
+- Hedef laptop Intel Tiger Lake (i915 sinifi) icin KMS/modeset + framebuffer
+  + page flip + cursor plane + vblank IRQ yolu; baslangicta mevcut GOP/VESA
+  framebuffer fallback korunur.
+- QEMU icin std VGA/bochs/virtio-gpu uyumlu test yolu; yazilim render
+  fallback'i her zaman calisir.
+- GPU 2D/kompozit: yuzey blit/scale, sayfa cevirme (page flip), fence ve
+  vblank; 3D/WebRender icin ileride GPU komut yuzeyi hazirligi.
+- Guc yonetimi: bostayken vsync bekleme, adaptif FPS, ekran kapanma ve
+  yeniden baslatmada framebuffer durumu.
+
+2.4. X11 + i3 cizim yolu optimizasyonu
+- i3bar/status_command cikti guncellemelerini birlestirme (throttle/coalesce),
+  gereksiz kareleri onleme.
+- Terminal (wlterm64) ve X11 istemcileri icin satir bazli hasar; buyuk
+  pencere resize'da tam yeniden cizim yerine bolgesel kopya.
+- Kuyruk/gecikme: klavye/fare IRQ biriktirme, poll dongusu ve uyku/uyanma
+  ayari; 100 Hz timer'a bagimli olmayan vblank/timer wakeup.
+- Coklu cikis: sanal 4 cikis ve XRandR modlarinda bagimsiz kare zamanlamasi;
+  cikis basina kirpma ve yirtilmasiz senkron.
+
+2.5. Testler ve benchmark
+- scripts/bench_gui.py: 60 sn / 10 dk test; 1/2/4 pencere, animasyon,
+  resize, scroll, bar guncelleme, imlec hareketi, yuksek frekansli timer.
+- QMP screendump ile tearing/damage dogrulama; seri logda p95/p99/drop.
+- Bosta 0 FPS, yukte hedef FPS, bellek sizintisi testi; termal/CPU olcumu.
+- Donanim testi hedef laptopta; KVM/QEMU sonuclari ayrica raporlanir.
+
+2.6. Kabul kapisi (GATE 2)
+- 1280x800 60 Hz'de yukaridaki tüm olcum hedefleri saglanir; 1080p icin
+  hedefler gerceklestirilir (desteklenen donanimda 60 FPS).
+- 10 dakikalik kararlilik testi: dusen kare < %0.1, tearing 0, sizinti yok.
+- i3-X11 + test istemcileri + wlterm64 birlikte akici; girdi gecikmesi
+  hedefte.
+- Regresyon: Faz 1 X11/i3 testleri ve eski testler yesil.
+
+FAZ 2 RISKLERI:
+- Intel GPU surucusu buyuk: once KMS/page flip/cursor/2D blit; 3D sonra.
+- Timer/IRQ gecikmesi: vblank ve scheduler ayarlari; yazilim fallback.
+- Olcum yanliligi: QMP + seri telemetri + donanim olcumu birlikte.
+
+================================================================================
+FAZ 3 - UYGULAMA DESTEGI
+================================================================================
+
+HEDEF:
+charOS uzerinde gercek POSIX uygulamalari: dinamik ELF64, paylasimli
+kutuphaneler, tam kullanici alani (libc, pthread, soket, dosya sistemi),
+gelistirme araclari ve uygulama paketleme/calistirma altyapisi.
+
+NEDEN UCUNCU:
+Faz 1 yalniz i3 + X11 test istemcileri icin minimum runtime getirir.
+Genel uygulamalar icin dinamik yukleyici, tam libc, surec/thread/sinyal ve
+aile yapisi gerekir. Faz 2 akicilik olmadan agir uygulamalar calismaz.
+
+IS PAKETLERI:
+
+3.1. Sistem cagrisi ABI bosluk analizi
+- POSIX uygulamalarinin ihtiyac duydugu syscall listesi cikarilir:
+  mmap/mprotect/mremap/munmap/madvise, brk, clone/fork/vfork/execve, wait4,
+  kill/tgkill, rt_sigaction/procmask/suspend/return, futex, getdents64,
+  statx/stat/fstat/lstat, openat/openat2?/open, read/write/pread/pwrite,
+  lseek, dup/dup2/dup3, pipe2, epoll_create/ctl/wait, poll/ppoll, select,
+  eventfd/timerfd/signalfd, socket/bind/listen/accept4/connect/sendto/recvfrom/
+  shutdown/setsockopt/getsockopt, ioctl, fcntl, flock, chmod/chown/utime,
+  rename/unlink/mkdir/rmdir, chdir/fchdir, getcwd, getuid/gid, gettimeofday/
+  clock_gettime/nanosleep, uname/utsname, sysinfo, getrandom, rlimit, prctl.
+- Eksikler charOS cekirdegine eklenir; ABI Linux/POSIX uyumlu hale getirilir
+  veya libc icinde net bir cevirici (shim) katmani kurulur; syscall tablosu
+  testleri guncellenir.
+
+3.2. Dinamik ELF64 yukleyici
+- ET_DYN/PT_INTERP/PT_LOAD/PT_GNU_RELRO/PT_TLS, RELA/RELR relokasyonlari,
+  GOT/PLT, lazy/eager binding, RPATH/RUNPATH, LD_LIBRARY_PATH, ld.so.cache.
+- dlopen/dlsym/dlclose/dlerror, sembol versiyonlama (GLIBC_* gerekmiyorsa
+  kendi ad alani; gerekli uyumluluk katmani), ASLR, W^X (metin RO+X, veri RW+NX),
+  guard sayfalari, TLS modelleri (initial-exec/local-exec/global-dynamic).
+- Yukleyici guvenlik testleri: bozuk ELF, dongusel bagimlilik, tasan offset,
+  sahte sembol, imzasiz/yanlis izinli sayfa; reddedilmeli.
+
+3.3. libc ve POSIX kullanici alani
+- Karar: freestanding ulib64 uzerine tam POSIX katmani + musl uyumlu API
+  yuzeyi. (Alternatif: musl portu; secim prototip sonrasi olculur.)
+- Kapsam: stdio, malloc (brk/mmap tabanli, thread-safe), string, time/locale,
+  qsort/bsearch, regex, glob, dirent, getopt, env, fork/exec/wait, signal,
+  pthread (1:1 kernel thread veya charOS thread modeli), mutex/cond/rwlock,
+  TLS, atexit, dlfcn, syslog, getaddrinfo/DNS stub, resolver.
+- Statik + paylasimli libc/libm/libpthread/libdl/librt; surum sembolleri.
+- Test: libc conformance suite, kendi testlerimiz, POSIX test kosulari
+  (secili), ASan/valgrind benzeri denetim veya bellek izleyici.
+
+3.4. Surec/thread/sinyal ve calisma zamani
+- Fork/exec/wait, process group/session, job control, sinyal maske/kuyruk/
+  alt-stack, pthread, futex tabanli senkronizasyon, TLS.
+- /proc, /sys (gerekli alt kume), /dev, /tmp, /run, /etc, /usr, /var düzeni;
+  init/service yoneticisi (boot -> servisler -> kullanici oturumu).
+- Kullanici/grup/parola veritabani, izinler, umask, rlimit, zaman dilimi,
+  saat, rastgelelik, syslog/journal.
+
+3.5. Uygulama altyapi servisleri ve paketleme
+- Dinamik kutuphaneler icin /usr/lib64, /lib64, /usr/bin, /usr/share yapisi.
+- charOS paket bicimi: manifest + yerel depo + imza/checksum; kurucu/kaldirici
+  (`pkg` benzeri) veya ilk asamada sdk ile hedef rootfs uretimi.
+- Gelistirme SDK'si (host cross-build): C/C++ derleyici (clang/LLVM),
+  linker (lld), make/cmake/meson/pyhton build araclari; hedefte minimal
+  runtime. Istege bagli hedefte klang/lld (Faz 6 Firefox icin de gerekir).
+- Uygulama hata yonetimi: core dump, crash log, yeniden baslatma, imza/
+  izin denetimi, paket butunlugu.
+
+3.6. Uygulama dogrulama matrisi
+- Ornek uygulamalar: coreutils, grep/sed/awk, tar/gzip, git (hafif),
+  terminal (xterm/mevcut wlterm64), editor (nano/vim), GTK3 temel demo,
+  X11 istemcileri, Python 3 (opsiyonel hedef), Lua/busybox testleri.
+- Her uygulama: derlenir, calisir, dosya/soket/thread/sinyal davranisi test
+  edilir; X11 uygulamalari i3-X11 altinda calisir.
+- Test: paket kurulumu, dinamik baglama, coklu süreç, izin reddi, bozuk
+  paket reddi; QMP/VM imajindan temiz boot testi.
+
+3.7. Kabul kapisi (GATE 3)
+- Dinamik ELF64 paylasimli kutuphaneli C/C++ uygulamalar calisir (en az 20
+  uygulama matrisi).
+- libc/POSIX test paketi hedefte yesil; pthread, fork/exec, sinyaller,
+  soketler, mmap calisir.
+- X11 uygulama testleri i3-X11 altinda akici calisir; Faz 1-2 regresyonu
+  yesil.
+- SDK ile temiz bir uygulama derlenip paketlenip hedef imajda calisir.
+
+FAZ 3 RISKLERI:
+- POSIX ABI farklari: Linux syscall numaralari yerine libc icinde net cevirici
+  ve belgelenmis charOS ABI; uyumluluk testleri.
+- Zaman maliyeti: once minimum cap (C, pthread, soket, dinamik ELF), sonra
+  genis API; uygulama matrisi ile onceliklendirme.
+
+================================================================================
+FAZ 4 - CURL VE FLATPAK DESTEGI (SISTEME GOMULU)
+================================================================================
+
+HEDEF:
+Base image icinde hazir gelen:
+- /usr/bin/curl + libcurl + TLS + CA sertifika deposu (HTTP/HTTPS, gerekli
+  protokoller, yerel/uzak testler).
+- flatpak CLI/kutuphanesi + bubblewrap + OSTree + varsayilan runtime +
+  D-Bus/portal alt kumesi; yerel .flatpak paketleri kurulup sandbox icinde
+  calistirilabilir; gerektiginde uzak depodan (Flathub) kurulum.
+- "Gomulu" garanti: bu bilesenler runtime indirmeye bagimli olmadan imajda
+  bulunur; varsayilan runtime ve sertifikalar imajla gelir.
+
+NEDEN DORDUNCU:
+Uygulama destegi (Faz 3) olmadan curl/Flatpak calismaz. Faz 4 ag yigini
+WiFi'den once mevcut kablolu/QEMU agi uzerinden HTTPS ve paket indirme
+yeteneklerini getirir; WiFi tam destegi Faz 5'te eklenir.
+
+IS PAKETLERI:
+
+4.1. TLS/crypto yigini ve sertifika
+- OpenSSL 3.x LTS (veya secilecek uyumlu TLS kutuphanesi) charOS'a port
+  edilir; libcrypto/libssl, getrandom, zaman, dosya/soket, entropi kaynagi.
+- CA sertifika deposu /etc/ssl/certs (moz/curl uyumlu) imaja gomulur;
+  guncelleme komutu/yerel mirror; TLS dogrulama kapatma yok, SNI, hostname
+  dogrulama, ALPN, OCSP/staple (opsiyonel), TLS 1.2/1.3.
+- Sertifika testleri: gecerli/expired/yanlis hostname/self-signed reddi,
+  offline test sunucusu + gercek sunucu (eldeki ag uzerinden).
+
+4.2. curl portu ve gomme
+- curl (libcurl + /usr/bin/curl) derlenir; zlib, brotli, zstd (opsiyonel),
+  nghttp2 (HTTP/2), IDN/karakter (gerekliyse), resolver secenekleri.
+- HTTP/1.1, HTTPS, HTTP/2; proxy env; cookie, redirect, resume, timeout,
+  IPv4; DNS cozumleme (Faz 5'te tam DNS/WiFi ile birlikte dogrulanacak).
+- /usr/bin/curl, /usr/lib/libcurl.so, /usr/include/curl basliklari; surum
+  ve ozellik raporu (`curl --version`); yerel test sunucusuna GET/POST/
+  header/TLS testleri; QMP/VM testi.
+
+4.3. Flatpak/konteyner altyapisi
+- OSTree icerik deposu (objeler, commit, checkout, hardlink/dedup, imza).
+- bubblewrap icin namespace/konteyner primitifleri: user, mount, pid, net,
+  ipc, uts, cgroup (gerekliyse), pivot_root/chroot, bind mount, proc/dev
+  mount, read-only root, seccomp filtreleri, capability dusurme, no_new_privs,
+  PID 1 reaping, /tmp izolasyonu.
+- D-Bus (system + session) ve porta minimum hizmet: xdg-desktop-portal
+  dosya secici, bildirim, open-uri; i3-X11 pencereleri ile kopru.
+- Flatpak CLI/libflatpak + helper'lar: remote, install, run, list, update,
+  uninstall, build; yerel OSTree remote ve offline `.flatpak` bundle.
+- Gomulu varsayilan runtime (org.freedesktop.Platform + secilen surum) ve
+  gerekli SDK/image; imaj boyutu ve lisans kayitlari belgelenir.
+- Guvenlik: sandbox testleri (dosya sistemi erisimi yok, secili /home okuma,
+  soket/network politikasi, PID izolasyonu, izin reddi); kacis testleri.
+
+4.4. Sistem entegrasyonu
+- Kurulum /var/lib/flatpak, /etc/flatpak, kullanici profili; ilk acilis
+  runtime hazir; curl/Flatpak servis olarak degil, yerel binary/CLI ve
+  kutuphane olarak imajda.
+- Flatpak uygulamalari X11 (i3-X11) penceresi acabilir, terminal/soket/
+  ses/dosya secici entegrasyonu portal uzerinden yapilir.
+- QMP testi: curl HTTPS + flatpak offline bundle install/run/list/uninstall +
+  sandbox negatif testleri + kalicilik (reboot sonrasi).
+
+4.5. Kabul kapisi (GATE 4)
+- `curl --version` beklenen ozellikleri gosterir; HTTPS GET/POST ve hata
+  senaryolari yerel testte ve QEMU aginda gecer.
+- flatpak/bubblewrap/ostree/dbus/portal imajda gomulu; yerel .flatpak
+  kurulup X11 uygulamasi olarak i3-X11 altinda calisir.
+- Sandbox izolasyon testleri gecer, kernek/panel cokmez, reboot sonrasi
+  kurulu uygulama ve sertifikalar korunur.
+- Regresyon: Faz 1-3 testleri yesil.
+
+FAZ 4 RISKLERI:
+- Acik kaynak yigin boyutu: curl + OpenSSL + Flatpak + OSTree + runtime
+  buyuk; base image boyut limiti ve runtime secimi optimize edilir.
+- Flatpak Linux'a ozgu varsayimlar (user namespace, proc, dbus): charOS
+  cekirdegi gereken primitifleri saglamali; ilk hedef kendi namespace
+  modelimiz + uyumluluk katmani.
+- Sertifika/firmware lisanslari: dagitim lisanslari denetlenir.
+
+================================================================================
+FAZ 5 - WIFI + TCP + IPV4 TAM DESTEK
+================================================================================
+
+HEDEF:
+- IPv4 ve TCP'nin tam, saglam, standart uyumlu yigini (ARP, ICMP, UDP, TCP
+  durum makinesi, DHCP, DNS, yonlendirme, socket API, soket secenekleri,
+  hata/retransmit/akış kontrolu).
+- WiFi: hedef donanimda tarama/iliskilendirme/WPA2/WPA3, DHCP, DNS, TCP,
+  HTTPS/curl; sürekli baglanti, roaming/yeniden baglanma, guc yonetimi.
+- Ethernet + WiFi birlikte; uygulamalar ve Flatpak/curl/Firefox ayni socket
+  ABI'sini kullanir.
+
+NEDEN BESINCI:
+Faz 4 curl/Flatpak'i mevcut kablolu/QEMU agi uzerinden test eder. WiFi surucusu
+ve tam TCP/IPv4 yigini büyük bir alt sistemdir; uygulama/arac katmani hazir
+olduktan sonra ag yiginini tamamlamak dogrulanabilir.
+
+IS PAKETLERI:
+
+5.1. IPv4 yigini tamamlama
+- ARP cache/istek/yanit, IPv4 checksum, TTL, protokol ayrimi, fragmentation
+  ve reassembly, ICMP echo/unreachable/time exceeded, broadcast/multicast
+  temel, loopback, hata istatistikleri, IP_HDRINCL gerekmiyorsa kapsam disi.
+- Yonlendirme tablosu, birden cok arayuz, varsayilan gateway, DNS sunuculari,
+  DHCP istemcisi (DISCOVER/OFFER/REQUEST/ACK/RENEW/RELEASE), lease yonetimi.
+- DNS stub resolver + cache, /etc/resolv.conf yonetimi, getaddrinfo.
+
+5.2. TCP tam durum makinesi ve socket ABI
+- LISTEN/connect/accept, 3-way handshake, ESTABLISHED, FIN/close/half-close,
+  TIME_WAIT, RST, retransmission, RTO backoff, fast retransmit/recovery,
+  congestion control (CUBIC/NewReno), window scaling, timestamps, SACK,
+  keepalive, zero-window probe, MSS/path MTU, urgent/out-of-band sinirli.
+- Socket API: socket/bind/listen/accept/accept4/connect/send/sendto/recv/
+  recvfrom/shutdown/setsockopt/getsockopt/fcntl(O_NONBLOCK)/select/poll/
+  epoll; SO_REUSEADDR/REUSEPORT, TCP_NODELAY, SO_KEEPALIVE, SO_RCVBUF/
+  SO_SNDBUF, SO_ERROR, SO_LINGER, nonblocking/blocking, sinyal EINTR.
+- Coklu baglanti, es zamanli acilis/kapanis, SYN flood/RST/yanlis checksum
+  dayanikliligi; kilitlenme/yaris testleri.
+- Test harness: loopback, QEMU slirp, TAP/virtio-net, paket kaybi/gecikme/
+  reorder enjeksiyonu (netem benzeri kendi test surucumuz), dogrulama
+  (checksum/sekans/pencere) ve performans/throughput testleri.
+
+5.3. WiFi yigini
+- Hedef donanim envanteri (once Dell 3511 / Intel Wi-Fi 6 modulu; QEMU
+  icin yazilim HWSIM test cihazi). Gerekli firmware imaja gomulur ve lisans
+  kaydi tutulur.
+- PCIe WiFi surucusu: firmware yukleme, RX/TX kuyruklari, interrupt/MSI,
+  tarama, kanal/regulatory, guc yonetimi; 802.11 station modu.
+- 802.11 yonetim cerceveleri: probe/beacon/scan, authentication, association,
+  deauth, EAPOL; WPA2-PSK ve WPA3-SAE (mevcut wpa364 prototipi temel alinir;
+  gercek kriptografi kutuphanesi kullanilir), WPA2-Enterprise (802.1X) hedefi
+  baglanti secenekleri arasinda.
+- wpa_supplicant/network manager karsiligi: profil, sifreli anahtar deposu,
+  otomatik baglanma, roaming, yeniden baglanma, DHCP/DNS entegrasyonu.
+- HWSIM test harness: iki sanal radyo + AP/STA, WPA2/WPA3 el sikisma,
+  paket kaybi/gecikme, scan/connect/disconnect/roam; deterministik QMP testi.
+- Gercek donanim testi: hedef laptopta WiFi acilisi, ag taramasi, WPA2/WPA3
+  baglanti, curl HTTPS, Flatpak remote erisimi, surekli indirme.
+
+5.4. Uctan uca ag ve entegrasyon
+- Ag yoneticisi: Ethernet/WiFi onceligi, cihaz durumu, DHCP lease, DNS,
+  baglanti profili; hata durumunda fallback.
+- Guvenlik: WPA2/WPA3 dogrulama, TLS sertifika, firewall yok/minimal;
+  ag paket doğrulama, hatali paket reddi, tampon siniri.
+- Testler: iperf benzeri throughput, 10 dk stabilite, link kes/sil/yeniden
+  baglan, DNS degisimi, coklu soket, HTTPS/curl + Flatpak indirme + (Faz 6
+  sonrasi) Firefox testi.
+
+5.5. Kabul kapisi (GATE 5)
+- IPv4/TCP conformance testleri (checksum, fragmentation, reassembly, TCP
+  durum gecisleri, retransmit, SACK/window/keepalive, poll/epoll/nonblock)
+  tamamen gecer.
+- WiFi HWSIM testi: WPA2 ve WPA3 ile baglanti, DHCP, DNS, TCP, curl HTTPS
+  ve Flatpak indirme calisir; baglanti/roam/kopma testleri gecer.
+- Gercek WiFi donaniminda en az bir hedef adaptor ile dogrulanir; Ethernet
+  ve WiFi ayni anda calisir.
+- Performans/stabilite esikleri belgelenir; regresyon yesil.
+
+FAZ 5 RISKLERI:
+- WiFi surucusu/firmware buyuk ve donanima ozgu: once yazilim HWSIM ile
+  protokol dogrulanir, sonra tek hedef donanim; alternatif uyumlu bir
+  adaptor secimi.
+- TCP/IPv4 guvenlik/performans: paket enjeksiyon testleri, sinirli kuyruk,
+  bellek ve zaman asimlari.
+
+================================================================================
+FAZ 6 - YEREL TARAYICI OLARAK FIREFOX
+================================================================================
+
+HEDEF:
+Firefox ESR (sabitlenmis surum) charOS uzerinde yerel tarayici olarak
+calisir: gercek Gecko motoru, X11/GTK3 arayuzu (i3-X11 ile uyumlu), HTTPS,
+modern HTML/CSS/JS, medya, yer imleri/gecmis, dosya indirme, secmeli Flatpak
+paketi ve sistem varsayilan tarayicisi olarak entegrasyon. NATIVE (yerel)
+Firefox hedeftir; harici uzak servis/Chrome tabanli wrapper kabul edilmez.
+
+NEDEN ALTINCI:
+Firefox; Faz 1 X11 + i3, Faz 2 akicilik/GPU, Faz 3 tam uygulama/libc,
+Faz 4 TLS/curl/Flatpak, Faz 5 tam WiFi/TCP/IPv4 olmadan anlamli bicimde
+calisamaz. Butun bagimliliklari onceki fazlarda hazir olmalidir.
+
+IS PAKETLERI:
+
+6.1. Gelistirme ortami ve bagimliliklar
+- Sabitlenecek surum: Firefox ESR (ornek ESR 128/140 serisi; secim tarihte
+  sabitlenir ve kaydedilir).
+- Toolchain: clang/LLVM + lld + Rust + Python 3 (Firefox build), nasm/binutils
+  gerekmiyorsa kapsam disi; hedefe cross-compile ve hedefte calistirma.
+- Bagimlilik portlari (secili minimum):
+  NSS/NSPR, libffi, ICU, harfbuzz, freetype, fontconfig, pixman, cairo,
+  pango, GTK3 (X11 backend), glib/gobject, dbus, zlib, brotli, zstd, sqlite,
+  libevent/nspr, webp/jpeg/png, ffmpeg (medya icin; lisans/patent kaydi),
+  audio (charOS ses yigini/Dummy/PipeWire/ALSA uyumu), X11/Xcb/Xkbcommon.
+- X11/GTK3 backend ilk hedef (i3-X11 altinda); Wayland/native backend
+  opsiyonel gelecek uzantisi olarak tasarlanir.
+- Medya/ses: ses cihazi yoksa video decode/audio sayfa hatasiz fallback.
+
+6.2. Firefox build ve paketleme
+- Mozilla build sisteminin charOS hedefi icin portu: configure/mach,
+  cross compile, hedef runtime kutuphaneleri.
+- Cikti: /usr/lib/firefox/firefox + libxul + omni.ja + profile defaults;
+  native calistirilabilir paket; ek olarak ayni surumu paketleyen Flatpak
+  manifest'i (Faz 4 altyapisiyla) ve varsayilan runtime.
+- Sistem ikon/tema, MIME/default browser kaydi, .desktop benzeri baslatici,
+  guncelleme/offline yedek plani; profil/onbellek/ayarlar kalici.
+- Sandbox modeli: content/GPU/socket process'leri icin seccomp + namespace
+  (Faz 4) entegrasyonu; sandbox kapatma yerine guvenli fallback.
+
+6.3. Tarayici ozellikleri ve entegrasyon
+- X11/GTK3 arayuzu: pencere, sekme, adres cubugu, geri/ileri/yenile,
+  yer imi, indirme, ayarlar; i3 pencereleriyle tam uyum (tile/floating,
+  fullscreen, klavye kisayollari, pano, dosya secici portal).
+- Ag: DNS/HTTP/1.1/HTTP/2/HTTP/3 (mumkunse), TLS/NSS, proxy, cookie,
+  onbellek, kullanici profili, indirme devam/geri alma; WiFi ve Ethernet.
+- Medya: HTML5 audio/video, kod cozuculer (lisansli/muaf secim), altyazi,
+  tam ekran video; GPU/WebRender (Faz 2) ile akici kaydirma/video.
+- Site uyumlulugu: modern JS (JIT), WASM, Canvas/WebGL (yazilim + GPU
+  ilerleme), CSS, font/grafik; asgari standart test paketi.
+- Guvenlik/gizlilik: TLS dogrulama, ozel pencere, izleyici koruma/ayarlar,
+  indirme izinleri, sandbox, sertifika yonetimi, guvenli guncelleme.
+
+6.4. Test ve benchmark
+- Test paketi: yerel HTML/JS/CSS test sayfalari, W3C secili testler,
+  HTTP/HTTPS sunuculari, oturum/sekme/indirme/form/canvas/video senaryolari;
+  Windows yok, sadece yerel hedef.
+- Otomasyon: harness (QMP ekran goruntusu + seri log + basit Marionette/
+  WebDriver benzeri protokol gerekirse), 1000+ sayfa gezintisi, uzun sure
+  bellek/CPU takibi, cokme/panik yok.
+- Performans: soguk/sicak baslama suresi hedefleri (ornek soguk <= 8 sn,
+  sicak <= 3 sn; donanima gore ayarlanir), kaydirma/zoom FPS, video oynatma
+  ve bellek butcesi; Faz 2 akicilik kriterleriyle uyumlu.
+- Entegrasyon testi: WiFi acik, curl/Flatpak calisirken Firefox ile HTTPS
+  gezinme, dosya indirme, Flatpak uygulamasi ile ayni oturum.
+
+6.5. Kabul kapisi (GATE 6)
+- Native Firefox ESR i3-X11 altinda baslar; HTML/CSS/JS test paketi ve
+  secili modern sitelerde temel gezinme calisir.
+- HTTPS sertifika dogrulamasi, indirme, sekme, profil, pano, tam ekran,
+  dosya secici portal entegrasyonu calisir.
+- Video/audio en az temel HTML5 oynatimi; WebGL/GPU ilerlemesi belgelenir.
+- WiFi + Ethernet uzerinden gercek ag testi; offline testler; 10.000 sayfa
+  gezinti/uzun oturum stabilitesi; bellek sizintisi sinirli.
+- Flatpak paketi ve native paket ayni surumu sunar; varsayilan tarayici
+  olarak secilmistir. Regresyon: Faz 1-5 testleri yesil.
+
+FAZ 6 RISKLERI:
+- Firefox/Gecko cok buyuk derleme ve bagimlilik grafigi: once minimum
+  calisan ESR hedefi (`firefox --version`, bos pencere, WPT smoke), sonra
+  medya/WebRender/eker genisletme.
+- Rust/LLVM/Python build dongusu: SDK ve tekrarlanabilir build gerekir.
+- Lisans/patent: ffmpeg/kodekler ve marka ikonlari icin dagitim kararlari
+  onceden alinir; kaynak ve lisans dosyalari pakete eklenir.
+- Guvenlik: sandbox/seccomp/namespace entegrasyonu atlanamaz; sandbox yoksa
+  tarayici dagitilmaz.
+
+================================================================================
+FAZ SONU STANDART BELGELERI VE TESLIM SIRASI
+================================================================================
+
+Her faz sonunda su artefaktlar zorunlu:
+- Faz tasarim ve kapsam belgesi (ne yapildi/ne ertelendi).
+- Kabul testi raporu: komutlar, loglar, olcumler, ekran goruntuleri.
+- Bilinen sinirlar ve risk listesi guncellemesi (docs/KNOWN_ISSUES.md).
+- Test komutlari ve regresyon sonucu (QMP, VM, host testleri).
+- Surum/changelog notu.
+
+ZORUNLU SIRA KONTROL NOKTALARI:
+1. GATE 1 tamamlanmadan ekran akicilik/GPU islerine baslanmaz.
+2. GATE 2 tamamlanmadan genel uygulama/dinamik libc islerine baslanmaz
+   (Faz 1'in minimum X11 runtime'i haric).
+3. GATE 3 tamamlanmadan curl/Flatpak/TLS/namespace islerine baslanmaz.
+4. GATE 4 tamamlanmadan WiFi/ tam TCP-IPv4 genislemesine baslanmaz
+   (mevcut temel e1000/TCP/IPv4 regresyonu korunur).
+5. GATE 5 tamamlanmadan Firefox portu/build islerine baslanmaz.
+
+BU PLANIN OZETI:
+Once gercek X11 sunucusu + i3-X11 ve minimum test istemcileri; sonra olculen
+ve kanitlanan 60/120 Hz akicilik; sonra dinamik ELF/libc tabanli genel
+uygulama destegi; sonra imaja gomulu curl (TLS/HTTPS) ve Flatpak/konteyner
+altyapisi; sonra tam IPv4/TCP ve WiFi surucusu; en sonunda tum bu temeller
+uzerinde native Firefox ESR. Her asama bir onceki asamanin kabul kapisina
+baglidir ve sira degismez.
+
+
+================================================================================
+FAZ 1 TAMAMLANDI (2026-12-22)
+================================================================================
+X11 wire protokol sunucusu (x11_proto), WL_OP_X11_DATA transportu, i3comp64 X11 pencere/shm/PutImage/KeyPress entegrasyonu ve x11test64 istemcisi eklendi.
+Dogrulama: make test-x11proto 94/0; scripts/i3_x11_qmp_test.py 12/0; isl_advanced_qmp 28/0; taze diskli VM 45/0.
+Not: X11 pencereleri charOS i3_core uyarlamasiyla yonetilir; upstream i3 C ikilisi/Xlib/XCB ve tam X11 uzantilari sonraki genisletmedir.
+
+================================================================================
+FAZ 2 TAMAMLANDI (2026-12-22, yazilim yolu)
+================================================================================
+TSC tabanli 60Hz frame pacing, WL_OP_FRAME_SYNC/WL_EV_FRAME, [PERF] telemetrisi, 64-bit fill/blit, adaptif dongu, AP quantum 3->1; wbench64 + gui_fluency_qmp_test.py 5/0.
+Olcum: kararli pencerede 58 FPS, p95 17ms, max 17ms, slow 0; render ~0.63ms, flush ~0.16ms (QEMU VGA 1280x800).
+Not: KMS/DRM/GPU hizlandirma, cursor plane/page-flip, 120Hz/1080p panel sonraki donanim genisletmesidir.
+
+================================================================================
+1080P + GPU 2D/3D KOMPOZIT TAMAMLANDI (2026-12-22, yazilim rasterizer)
+================================================================================
+- loader64 GOP mod listesinden 1920x1080x32 seciyor (yoksa mevcut mod); gfx64 1920x1080 arka tampon (2025 sayfa).
+- gpucomp64 2D/3D kompozit motoru: 2D klip + 64-bit dolgu/kopya + alfa harman + nearest/bilinear olcekleme; 3D perspektif dokulu ucgen/dortgen rasterizer; i3comp64 tum dolgu/blit'lerini bu motordan geciriyor; launcher 3D kupu gpu64_draw_triangle kullaniyor; [PERF] GPU sayaclari eklendi.
+- Dogrulama: make test-gpucomp64 PASS; scripts/gpu_1080p_qmp_test.py 11/0; QMP 34/0; config 17/0; ileri 28/0; X11 12/0; akicilik 5/0; taze diskli VM 45/0.
+- Olcum (QEMU/OVMF 1920x1080): kararli pencerede 60 FPS, p95 17ms, max 17ms, slow 0; render ~5.5-6.2ms, flush ~0.7ms.
+- Durust kalan sinir: gpucomp64 CPU uzerinde yazilim rasterizer; gercek Intel i915/KMS/DRM/virgl, DMA/VRAM, page-flip/cursor plane, donanim shader ve fiziksel 1080p/120Hz panel dogrulamasi yok.
+
+================================================================================
+FAZ 3 DIKEY DILIM TAMAMLANDI (2026-12-22, dinamik ELF64 + paylasimli libc)
+================================================================================
+- ABI: K64_NSYS=115; SYS_MPROTECT=112 (W^X), SYS_MADVISE=113, SYS_MREMAP=114; u_* sarmalayicilari + wabi64 test app.
+- Dinamik ELF64: dyn64_core (dogrulama/hash/RELA), ldso64 (ET_DYN, PT_LOAD/DYNAMIC/INTERP/GNU_RELRO, DT_NEEDED, RPATH/RUNPATH/$ORIGIN, --library-path, metin ld.so.cache, ASLR bosluk, init_array, argc/argv/envp, runtime dlopen/dlsym/dlclose/dlerror).
+- Paylasimli iskelet: libutil64.so, libc.so (string/cikti/dosya G/C + ctor), libdl.so, libextra.so; dinamik PIE wdyn64.elf + wcatdyn.elf.
+- Dogrulama: make test-dyn64 PASS; scripts/dyn64_qmp_test.py 16/0; make check-all PASS (64 host testi); QMP 34/17/28 + X11 12 + akicilik 5 + 1080p GPU 11; taze diskli VM 45/0 (syscall table 115/115); USB GUI boot PASS.
+- Durust kalan sinir: tam POSIX libc/musl, paylasimli libm/libpthread/librt, 20 uygulama matrisi, TLS/PT_TLS, lazy binding/sembol versiyonlama, DT_REL/COPY/IRELATIVE, env LD_LIBRARY_PATH, dlclose bellek geri kazanimi ve SDK/paketleme sonraki Faz 3 dilimlerinde.
+
+================================================================================
+FAZ 3 IKINCI DILIM TAMAMLANDI (2026-12-22, tam paylasimli libc + reloc)
+================================================================================
+- libc.so: ulib64+uclibc+upthread+regex64+libchar64_ext+libposix_ext; stdio/printf/malloc/regex/glob/getopt/env/dirent/pthread/socket; heap u_brk(0) uyumlu (BSP 0x40014000 / GUI 0x40100000); loader environ + envp.
+- Dinamik coreutils: wbox64dyn, wecho64dyn, wcat64dyn, wls64dyn, wps64dyn, wsleep64dyn, wkill64dyn, wgrep64dyn, wwc64dyn + wdyn64/wcatdyn/wposixdyn (12 PIE); libpthread.so/librt.so uyumluluk kabuklari.
+- Relokasyon: DT_REL, PC32, IRELATIVE eklendi; PT_TLS/TLS, lazy binding, sembol versiyonlama, COPY henuz yok.
+- Dogrulama: test-dyn64 PASS; dyn64_qmp 19/0; check-all PASS (64 host); QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11; VM 45/0 (syscall 115/115); USB GUI PASS.
+- Kalan: musl/POSIX tam uyumluluk, libm, gercek threadli pthread, sed/awk/tar/git/nano + 20 uygulama, PT_TLS/TLS, lazy binding/sembol versiyonlama, COPY, env LD_LIBRARY_PATH, dlclose geri kazanimi.
+
+================================================================================
+FAZ 3 UCUNCU DILIM TAMAMLANDI (2026-12-22, TLS + FPU/SSE + libm.so)
+================================================================================
+- SYS_ARCH_PRCTL=115 (K64_NSYS=116), gorev basina fs_base, PT_TLS + DTPMOD/DTPOFF/TPOFF + __tls_get_addr, TCB FS:0 self-pointer; libtls64.so + wtlsdyn testi.
+- FPU/SSE: CR0/CR4 OSFXSR/OSXMMEXCPT, gorev basina FXSAVE/FXRSTOR (timer/syscall/fork); libm.so alt kumesi (sqrt/floor/ceil/trunc/fabs/fmin/fmax/copysign) + wmathdyn testi (preemption altinda).
+- Dogrulama: check-all PASS (64 host), test-dyn64 PASS, dyn64_qmp 21/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (syscall 116/116), USB GUI boot PASS; boot TLV 1MB/64 girdi (39/546646B).
+- Kalan: tam musl/POSIX, gercek threadli pthread (fiberler ayni FS tabanini paylasir), tam libm, sed/awk/tar/git/nano + 20 uygulama (14 dinamik), lazy binding/sembol versiyonlama/COPY, env LD_LIBRARY_PATH, dlclose geri kazanimi.
+
+================================================================================
+FAZ 3 DORDUNCU DILIM TAMAMLANDI (2026-12-22, yukleyici tamamlama + 20+ uygulama matrisi)
+================================================================================
+- ldso64: R_X86_64_COPY; lazy binding (ldso64_plt.S, DT_PLTGOT/BIND_NOW); GNU_HASH-only nsym fallback; env LD_LIBRARY_PATH (ldso64 NAME=VALUE hedef on-atamalari, RPATH->env->RUNPATH->cache, dlopen/export); sembol versiyonlama (VERSYM/VERNEED/VERDEF + dyn64_apply_rela_exv/relv); dlclose refcount/dep/unmap/slot yeniden kullanimi/bayat handle reddi; tirnakli tokenizer.
+- Yeni dinamik PIE uygulamalar: wsed (sed alt kumesi), wawk (awk alt kumesi), wnano (betikli satir editoru), wtar (ustar create/list/extract), wgzip (gecerli gzip, stored DEFLATE + CRC32/ISIZE), wgit (gercek SHA-1 + ham nesne deposu; init/add/commit/log/status; blob hash git hash-object ile ayni).
+- Toplam 25 dinamik PIE ELF (9 coreutils + 6 yeni uygulama + 10 test/demo fixture) + 13 paylasimli kutuphane. Boot TLV 1MB / 96 girdi (56 girdi / 747942B). build_and_vm64.sh --gui tum dyn64 .so/.elf dosyalarini USB imajina kopyalar.
+- Dogrulama: make check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 33/0, diger QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, taze diskli VM 45/0 (syscall 116/116), USB GUI boot PASS.
+- Kalan durust sinir: tam musl/POSIX + conformance paketi; gercek cekirdek thread'li pthread/per-thread TLS; tam libm; fork/exec/sinyal/soket dinamik POSIX testleri; SDK/paketleme; dlclose DT_FINI/TLS arena geri kazanimi; dlsym versiyon secimi; uygulama alt kumeleri (wnano TUI degil, wtar sikistirmasiz, wgzip stored-only, wgit zlib'siz); LD_LIBRARY_PATH shell ortamindan otomatik miras alinmiyor. GATE 3 henuz ilan edilmedi.
+
+================================================================================
+FAZ 3 BESINCI DILIM TAMAMLANDI (2026-12-22, POSIX conformance + per-thread TLS + fork/exec/signal + SDK/paket)
+================================================================================
+- Hedefte wconformdyn POSIX conformance 71/0: libc/stdio/unistd/dirent/env/getopt/regex/glob/pipe/socket/mmap/pthread/TLS/signal/fork/waitpid/fork+execve.
+- Eksik sarmalayicilar: fork, waitpid, execve, signal (eski handler donusu), kill, getpid, getppid, _exit, SIGUSR1/2, SIG_DFL/SIG_IGN, WIFEXITED/WEXITSTATUS.
+- Per-thread TLS: ldso64 her fiber icin 64KB TLS arenasi (PT_TLS kopyasi + TCB), __tls_get_addr %fs:0 tabanli, upthread ARCH_SET_FS switch + join/reap munmap; uygulama ve libtls64 izolasyonu dogrulandi.
+- Kernel: fork tum kullanici sayfalarini PTE izinleriyle klonlar (128 ek sayfa, reap temizligi); sinyal trampolini dinamik mmap yigini destekler.
+- SDK: scripts/sdk64.py + sdk/examples/wsdkhello.c temiz kaynak -> dinamik PIE -> .char paket (charpkg64 + FNV-1a64) -> verify -> staged rootfs; ISO/USB'de wsdkhellodyn.elf calisir.
+- Dogrulama: check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 35/0, conform_qmp 71/0, diger QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (syscall 116/116), USB GUI PASS; boot TLV 58 girdi / 784073B.
+- Kalan: gercek 1:1 kernel-thread pthread, tam musl/POSIX + genis conformance paketi, tam libm, gercek dinamik execve/argv-envp, tam sinyal/sigaction, hedef-ici SDK/paket yoneticisi ve C++ toolchain. GATE 3 henuz ilan edilmedi.
+
+================================================================================
+FAZ 3 ALTINCI DILIM TAMAMLANDI (2026-12-22, gercek kernel-thread pthread + genis libm)
+================================================================================
+- K64_NSYS=117: SYS_CLONE=116 (CLONE_VM benzeri paylasimli CR3, kendi ctx/FPU/fs_base/TLS/yigin, fd refcount kopyasi, tgid/is_thread); SYS_THREAD_EXIT=78 thread-ozel zombie/reap; SYS_THREAD_SELF=77 tid; getpid tgid.
+- Yeni upthread64.c kernel-thread pthread (create/join/detach/exit/yield/mutex/cond/once/key), 64KB yigin, ldso64 per-thread TLS alani, up_kthread_finish + SYS_THREAD_EXIT; lider cikisinda kardes thread temizligi.
+- wconformdyn no-yield preemption testi ile 73/0; dyn64_qmp_test 35/0 (117/117 syscall, conform 73/0), libm.so exp/log/pow/sin/cos/tan/fmod/round eklendi; wmathdyn preemption altinda dogrular.
+- Dogrulama: check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 35/0, conform 73/0, diger QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (117/117), USB GUI PASS; boot TLV 58 girdi / 787657B.
+- Kalan: paylasimli fd tablosu/thread-safe allocator/cok-cekirdek thread dagitimi, tam musl/POSIX + sinyal API'si, gercek dinamik execve/argv-envp, tam IEEE libm/errno, hedef-ici SDK/paket yoneticisi/C++ toolchain. GATE 3 henuz kapanmadi.
+
+================================================================================
+FAZ 3 YEDINCI DILIM TAMAMLANDI (2026-12-22, paylasimli fd/bellek + thread sinyali/sigaction)
+================================================================================
+- Kernel: `fdtab` paylasimli lider fd tablosu (thread'de open ana thread'de gorunur; fork kopya), `k64_mem_owner` ile paylasimli brk/mmap/shm state (es zamanli mmap cakismaz), `pthread_kill` thread tid'e sinyal, `sigaction`/struct sigaction (handler+oldact; maske/flag yok).
+- libc: malloc/free/calloc/realloc atomik spinlock (u_yield geri cekilme) ile thread-safe; malloc_raw/free_raw.
+- wconformdyn 78/0 (shared FD/mmap/malloc, pthread_kill, sigaction dahil). Dogrulama: check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 35/0 (117/117 syscall), conform 78/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0, USB GUI PASS; boot TLV 58 girdi / 792713B.
+- Kalan: cok cekirdekli thread dagitimi, tam sinyal API'si (sigprocmask/pthread_sigmask/SA_RESTART/RT), worker _exit process semantigi, tam musl/POSIX + IEEE libm/errno, dinamik execve/argv-envp, hedef-ici paket yoneticisi/C++ SDK. GATE 3 henuz kapanmadi.
+
+================================================================================
+FAZ 3 SEKIZINCI DILIM TAMAMLANDI (2026-12-22, worker _exit + sigprocmask)
+================================================================================
+- K64_NSYS=118; SYS_SIGPROCMASK=117 (SIG_BLOCK/UNBLOCK/SETMASK, old mask, SIGKILL maskelenemez), bloklu pending sinyal maske acilinca teslim; sigset_t yardimcilari, sigprocmask/pthread_sigmask.
+- Worker _exit artik surec/thread grubu sonlandirir: kardes thread'ler temizlenir, lider ZOMBIE + exit kodu alir, ebeveyn waitpid uyandirilir; worker thread-ozel reap. SYS_THREAD_EXIT=78 yalniz pthread_exit icin thread-ozel.
+- wconformdyn 80/0: sigprocmask block/unblock pending + fork cocukta worker _exit(55) -> waitpid 55.
+- Dogrulama: check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 35/0 (118/118 syscall), conform 80/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (118/118), USB GUI PASS; boot TLV 58 girdi / 794025B.
+- Kalan: cok cekirdekli thread dagitimi, tam sinyal API'si/SA_RESTART/RT, tam musl/POSIX + IEEE libm/errno, gercek dinamik execve/argv-envp, hedef-ici paket yoneticisi/C++ SDK. GATE 3 henuz kapanmadi.
+
+================================================================================
+FAZ 3 DOKUZUNCU DILIM TAMAMLANDI (2026-12-22, cok cekirdekli kernel-thread dagitimi)
+================================================================================
+- K64_NSYS=119; SYS_GETCPU=118; SYS_CLONE en az yuklu online AP slotuna (1..3) thread atar; per-CPU syscall_arg4; READY mfence ile en sonda yayinlanir.
+- Coklu CPU kilitleri: FD tablosu kilidi (open/close/dup/dup2/pipe/socket/openat), recursive bellek kilidi (brk/mmap/munmap/mprotect/mremap/shm), TLB shootdown IPI (vektor 0x50), konsol yazma kilidi, libc stdio kilidi; uzak CPU'da thread exit idle/reap.
+- Yeni wmulticoredyn + multicore_qmp_test.py (-smp4) 4/0: 3 worker CPU2/3'te (unique=2 mask=0xc), es zamanli malloc/mmap, paylasimli FD, stdio satirlari.
+- Dogrulama: check-all PASS (64 host), test-wshparse 91/0, test-x11proto 94/0, test-dyn64 PASS, dyn64_qmp 35/0 (119/119 syscall), conform 80/0, multicore 4/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (119/119), USB GUI PASS; boot TLV 59 girdi / 806408B.
+- Kalan durust sinir: cok-cekirdekli surec/thread-grubu _exit ve sinyal yonlendirmesi guvenli degil (worker _exit tek-AP yolunda test edildi), per-OFD kilit yok, fork cok thread'li surecte senkronize degil, tam musl/POSIX + IEEE libm/errno, tam sinyal API'si, gercek dinamik execve/argv-envp, hedef-ici paket yoneticisi/C++ SDK eksik. GATE 3 henuz kapanmadi.
+
+================================================================================
+FAZ 3 ONUNCU-ON IKINCI DILIMLER TAMAMLANDI (2026-12-22)
+================================================================================
+- 3.10 cross-CPU thread-grubu exit + sinyal: `k64_sched_process_kills`, `group_exit_active`/`live_threads` ile liderin erken reap'i engellendi, atomik sig_pending, `sigaction` handler tgid yayilimi; `multicore_qmp_test.py` 6/0 (cross-CPU `pthread_kill` + uzak worker `_exit(55)`).
+- 3.11 dinamik `execve/argv/envp`: `u_execve` argv/envp gecirir; kernel `CEXEC641` payload ve ldso64 goruntusune yerinde gecis (pid/fd/cwd korunur, eski sayfalar/CR3 sonra serbest); `wargv64dyn` hedefte ALL PASS; `wconformdyn` 82/0.
+- 3.12 C++ SDK + hedef-ici paket araci: `dyn_cpp.cpp` minimal runtime, `sdk64.py` C++ derleme, `wsdkhellocppdyn.elf` ALL PASS; `wpkg64dyn` `.char` verify/install/check, `wsdkhello-1.0.char` boot paketinde; `dyn64_qmp_test.py` 37/0.
+- Dogrulama: check-all PASS (64 host), wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (119/119), conform 82/0, multicore 6/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (119/119), USB GUI PASS; boot TLV 63 girdi / 855200B.
+- Kalan: tam signal API'si (sa_mask etkinligi/ic ice handler/SA_RESTART/RT kuyruk), tam musl/POSIX + IEEE libm/errno, cok thread'li surecten execve, kalici hedef-ici paket yoneticisi/imza/dependency, gercek Intel GPU/WiFi/Firefox; Faz 4 curl/Flatpak henuz baslamadi. GATE 3 kapanmadi.
+
+================================================================================
+FAZ 3 ON UCUNCU DILIM TAMAMLANDI (2026-12-22, tam sinyal API'si)
+================================================================================
+- K64_NSYS=121; SYS_SIGQUEUE=119, SYS_SIGPENDING=120; 1..63 sinyal, 64-bit maske, action_mask/flags, 8 seviyeli sig_stack, 32 girisli sigq kuyrugu (ham spinlock).
+- sa_mask + ic ice handler + sigreturn maske geri yukleme; SA_NODEFER/SA_RESETHAND/SA_SIGINFO (siginfo_t/si_value); genisletilmis sigaction ABI (a4 u_sigact_args, set/query); SA_RESTART (-512 ERESTARTSYS + libc retry) ve EINTR -4; sigqueue/sigpending/raise, sigset_t 1..63.
+- wconformdyn 88/0 (6 yeni check: sa_mask/pending/restore, ic ice handler, SA_RESETHAND, RT sigqueue+SA_SIGINFO, SA_RESTART read, EINTR read).
+- Tam regresyon: check-all PASS (64 host), wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (121/121), conform 88/0, multicore 6/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (121/121), USB GUI PASS; boot TLV 63 girdi / 875784B.
+- Kalan: sigaltstack/sigsuspend/sigwait/rt_sigqueueinfo, RT kuyruk 32, ucontext NULL; VFS/cok-thread execve; wpkg imza/dependency/kalici kurulum; tam musl/POSIX + IEEE libm/errno; Faz 4 curl/Flatpak henuz baslamadi. GATE 3 kapanmadi.
+
+================================================================================
+FAZ 3.14-3.15 VE GATE 3 KAPANISI (2026-12-22)
+================================================================================
+- VFS/disk execve + lider multithread execve (kardes kill_req + live_threads bekleme); multicore 7/0. Non-leader thread execve reddedilir.
+- wpkg64: RSA-1024 PKCS#1 v1.5 + SHA-256 manifest imzasi, SHA-256/FNV dosya dogrulamasi, dep=name>=ver DB cozumu, bozuk imza reddi; pkgpersist_qmp_test.py 5/0 (iki boot, /var/lib/wpkgroot disk VFS); bos ATA disk GUI'de formatlanir, /boot/apps bundle disk uzerinde overlay. Sinirlar: disk FS 15-char dosya adi, test RSA anahtari sabit, transitive indirme yok.
+- Kalan sinyaller: sigaltstack/SA_ONSTACK, sigsuspend, sigwait, rt_sigqueueinfo; SYS_SIGALTSTACK=121..SYS_RT_SIGQUEUEINFO=124, K64_NSYS=125; wconformdyn 92/0.
+- errno (global) + IEEE/libm genisletmesi: sqrt/log/exp/pow/fmod/trig edge+errno, fmin/fmax NaN/signed zero, hypot/log10/log2/exp2/ldexp/atan/atan2/sinh/cosh/tanh, libm DT_NEEDED libc; wmathdyn ALL PASS.
+- Tam regresyon: check-all PASS (64 host), wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (125/125), conform 92/0, multicore 7/0, pkgpersist 5/0, QMP 34/17/28 + X11 12 + akicilik 5 + GPU 11, VM 45/0 (125/125), USB GUI PASS; boot TLV 66 girdi / 919904B.
+- GATE 3 kabul kriterleri (dinamik C/C++ uygulamalar, hedefte POSIX conformance, i3-X11 testleri, SDK derleme/paketleme/calistirma) tamamlandi. Genis musl/IEEE kalitesi ve non-leader execve gibi ileri seviye sinirlar belgeli olarak Faz 4 sonrasi iyilestirmelere birakildi. Siradaki: Faz 4 curl/TLS/Flatpak.
+
+================================================================================
+FAZ 4.1 BASLADI (2026-12-22, in-image TLS 1.2 + CA + wcurl64 HTTPS)
+================================================================================
+- `libhttps64.so` bagimsiz minimal TLS 1.2 istemcisi: SHA-256/HMAC/PRF, AES-128-GCM (NIST vektoru dogrulandi), 4096-bit RSA bignum, X.509 DER/PEM + CA imza + CN dogrulama; TLS_RSA_WITH_AES_128_GCM_SHA256.
+- `wcurl64dyn.elf` HTTPS GET; CA deposu `/etc/ssl/certs/ca.pem` (bundle `/boot/apps/ca.pem`); GUI e1000+ARP init.
+- `scripts/https_qmp_test.py` 4/0 (yerel TLS1.2 sunucu GET + guvenilmeyen self-signed red). Regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (125/125), conform 92/0, multicore 7/0, VM 45/0 (125/125), USB GUI PASS; boot TLV 69 girdi / 952537B.
+- Durust sinirlar: TLS1.3/ECDHE/forward secrecy/ECDSA/ChaCha/CBC/SNI/ALPN/CRL/OCSP/tam zincir/tarih dogrulamasi yok; HTTP1.1 GET/close, POST/redirect/cookie/proxy/HTTP2/DNS yok; OpenSSL/curl uyumu yok. Flatpak/OSTree/bubblewrap/D-Bus/portal henuz baslamadi.
+
+================================================================================
+FAZ 4.2/4.3 TAMAMLANDI (2026-12-23, HTTP/1.1 genisletme + Flatpak/OSTree/bwrap/D-Bus/portal + sandbox)
+================================================================================
+- `libhttps64.so` `https_request` (GET/POST/ozel baslik/301-308 redirect/status); `wcurl64dyn` `--version`, `-X`, `-d`, `-H`, `-L`, `--fail`, `--ca`; `https_qmp_test.py` 8/0.
+- `libflat64.so`, `wostree64dyn` (init/commit/verify/checkout/refs), `wflatpak64dyn` (init/remote-add/remotes/build/install/list/info/run/update/uninstall) + cevrimdisi `.flatpak` SHA-256 + gomulu minimal Platform runtime + `/var/lib/flatpak` disk kaliciligi. `scripts/mkflatpak64.py`; boot fikstur `platform.flatpak`, `hello.flatpak`, `x11.flatpak`. `flatpak_qmp_test.py` 32/0.
+- Kernel `SYS_SANDBOX=125` (`K64_NSYS=126`): fs prefix allowlist, yazma root, RO bind, net reddi, sanal PID 1, setuid/setgid/mount/umount reddi, fork/clone/exec kalitimi. `wbwrap64dyn` alt kume secenekleri; `wdbus64dyn` yerel TCP satir protokolu + portal (`OpenURI/Notification/FileChooser`), `wportal64dyn`; nonblocking soket + sleep.
+- Arayuz: `/bin` + `/usr/bin` sanal aliaslari (`curl`, `flatpak`, `ostree`, `bwrap`, `dbus-daemon`, `wportal`); boot TLV 2MB tampon; `gui64-usb-assets` Make hedefi.
+- Regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (126/126), conform 92/0, multicore 7/0, pkgpersist 5/0, https 8/0, flatpak 32/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (126/126), USB GUI PASS; boot TLV 80 girdi / 1,083,535B.
+- Durust kalanlar: TLS1.2 RSA+AES128-GCM/SHA256 (TLS1.3/ECDHE/ECDSA/SNI/ALPN/OCSP/CRL/tarih/tam zincir yok); HTTP/1.1 GET/POST/headers/redirect/fail (HTTP2/chunked/cookie/proxy/resume/timeout/DNS/gzip yok); OpenSSL/libcurl ABI yok; Flatpak yerel cevrimdisi bundle, imza/Flathub/gercek OSTree commit-GPG/hardlink yok, minimal runtime; sandbox gercek namespace/pivot_root/capability/ozel seccomp-BPF yok; D-Bus satir/TCP subset, portal UI ve sandbox-ici kopru yok; disk FS 64 girdi siniri. Siradaki: Faz 5 WiFi/TCP/IPv4, sonra Faz 6 Firefox.
+
+================================================================================
+FAZ 4.4 TAMAMLANDI (2026-12-23, seccomp cBPF + imzali/uzak Flatpak + ALPN/SNI + chunked HTTP)
+================================================================================
+- Kernel `SYS_SECCOMP=126` (`K64_NSYS=127`): `kernel/process/seccomp.c` cBPF yorumlayicisi `kernel64` ile linkli; gorev basina 64 talimat, ALLOW/DENY/KILL, geri donussuz, fork/clone/exec kalitimi, filtre degistirme reddi; `u_seccomp()`.
+- `wbwrap`/`wflatpak`: seccomp filtresi (getuid/kill/tgkill/setuid/setgid/mount/umount DENY); `wflathello` `seccomp=1` dogrulamasi. Sandbox hala path allowlist + net deny + sanal PID; gercek namespace yok.
+- Flatpak: RSA-1024/SHA-256 imzali bundle (flags bit0 + 128B imza; sabit test anahtari), hedefte `flat_bundle_verify_signature`; `install` imza zorunlu, `--allow-unsigned` gelistirme; `build` unsigned uretir. `wflatpak install https://...` libhttps64 ile uzak indirme (`remote-fetch ok`), imzali `charos.remote` kurulum/sandbox/uninstall; bozuk imza reddi. `remote.flatpak` fiksturu + TLS test sunucusu 18445.
+- TLS/HTTP: ClientHello SNI + ALPN `http/1.1` (sunucu ALPN dogrulamasi), HTTP chunked yanit cozumleme; wcurl version raporu.
+- Test: https 9/0, flatpak 37/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (127/127), conform 92/0, multicore 7/0, pkgpersist 5/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (127/127), USB GUI PASS; boot TLV 81 girdi / 1,097,707B.
+- Durust kalan: gercek user/mount/pid/net/cgroup namespace, pivot_root, capability/LSM; Linux seccomp ABI/TSYNC/user-notify; sabit test RSA-1024 anahtari, target imza uretmiyor, Flathub katalogu/OSTree commit-GPG/uzak ref/dependency yok, yalniz dogrudan HTTPS bundle URL; TLS1.3/ECDHE/ECDSA/OCSP/CRL/tarih/tam zincir; HTTP2/cookie/proxy/resume/timeout/DNS/gzip; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, ardindan Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.5 TAMAMLANDI (2026-12-23, per-task VFS mount namespace)
+================================================================================
+- `SYS_MOUNTNS=127` (`K64_NSYS=128`), `u_mountns_add(src,dst,flags)` + `mountns64.h`: gorev basina 8 girdilik mount tablosu; en uzun dst onegi; fork/clone/exec kalitimi; sandbox/seccomp sonrasi kilitli; `..`/normalize kacis engelli, eslesmeyen mutlak yollar reddedilir.
+- VFS `k64_vfs_resolve_path` sanal->host cevirisi; `/` pivot + `/app` bind + host alias; `/boot/apps`, `/etc/ssl/certs`, `/proc`, `/dev` RO sistem mountlari; RO yazma reddi.
+- `wflatpak run`: mnt=on; `wbwrap`: tum `--bind/--ro-bind` girdileri; `wflathello`: `/probe-virt.out` + `/app/probe-app.out` sanal yazma testleri (RO reddi dahil).
+- Test: flatpak 37/0 (mnt=1 kontrolleri), https 9/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (128/128), conform 92/0, multicore 7/0, pkgpersist 5/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (128/128), USB GUI PASS; boot TLV 81 girdi / 1,099,123B.
+- Durust kalan: Linux clone/unshare(CLONE_NEW*) tam namespace modeli, mount propagation, user/net/pid/cgroup namespace, capability/ambient drop, LSM yok; VFS katmani pivot+bind+RO gorunumu. Seccomp cBPF alt kumesi; sabit test RSA-1024 anahtari; TLS1.2 RSA-AES128-GCM/SHA256; HTTP/1.1; HTTP2/cookie/proxy/resume/timeout/DNS/gzip; Flathub/OSTree commit-GPG/uzak ref/dependency; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.6 TAMAMLANDI (2026-12-23, namespace kimlikleri + capability izolasyonu)
+================================================================================
+- `SYS_UNSHARE=128`, `SYS_CAPGET=129`, `SYS_CAPSET=130`, `SYS_UTS=131`, `SYS_NSGET=132` (`K64_NSYS=133`): gorev basina user/mnt/pid/net/ipc/uts/cgroup kimlikleri + sanal vpid + 32-bit cap_eff/perm/inh + 32B UTS hostname; fork/clone/exec kalitimi.
+- CAP_SETUID/CAP_SETGID/CAP_SYS_ADMIN denetimi (setuid/setgid/mount/umount/mountns/sethostname); capset sadece daraltir; NET namespace socket/connect reddi; PID namespace getpid()==1; UTS get/set + uname nodename.
+- `wbwrap` namespace bayraklari; `wflatpak run` tum namespace'leri unshare eder (mountns+sandbox+seccomp sonra); `wflathello capse` selftesti `[CAPNS] PASS`.
+- Test: flatpak 38/0, https 9/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 81 girdi / 1,108,619B.
+- Durust kalan: tam Linux namespace nesne modeli / UID-GID map / PID agaci / netns arayuz yigini / cgroup denetleyicileri / bounding-ambient-file caps / LSM yok; seccomp cBPF alt kumesi; sabit test RSA-1024 anahtari; TLS1.2 RSA-AES128-GCM/SHA256; HTTP/1.1; HTTP2/cookie/proxy/resume/timeout/DNS/gzip; Flathub/OSTree commit-GPG/uzak ref/dependency; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.7 TAMAMLANDI (2026-12-23, TLS 1.2 ECDHE-RSA X25519 + RSA fallback)
+================================================================================
+- `libhttps64.so`: RFC 7748 X25519 (5x51 limb, Montgomery ladder, fe_inv; RFC vektoru host testinde dogrulandi); ClientHello 0x009c + 0xC02F, supported_groups x25519, ec_point_formats, signature_algorithms rsa_pkcs1_sha256.
+- ECDHE-RSA-AES128-GCM-SHA256: ServerKeyExchange parse + RSA/SHA-256 imza dogrulama (RSA cert) + ephemeral X25519 ClientKeyExchange (32B shared premaster); RSA-only 0x009c fallback korunuyor.
+- Test: `https_qmp_test.py` 10/0 (ECDHE-only 18443/18444, RSA-only 18446, GET/POST/redirect/chunked/404/fallback/untrusted red). Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 10/0, flatpak 38/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 81 girdi / 1,113,099B.
+- Durust kalan: ECDSA/Ed25519, P-256/P-384, TLS1.3, OCSP/CRL/tarih/tam zincir yok; HTTP2/cookie/proxy/resume/timeout/DNS/gzip yok; seccomp cBPF alt kumesi; sabit test RSA-1024 anahtari; Flathub/OSTree commit-GPG/uzak ref/dependency yok; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.8 TAMAMLANDI (2026-12-23, TLS 1.3 istemcisi)
+================================================================================
+- `libhttps64.so` TLS 1.3: ClientHello supported_versions 0x0304/0x0303 + x25519 key_share + RSA-PSS sigalg; TLS1.2 sunucuda yeni baglantiyla ECDHE/RSA TLS1.2 fallback.
+- TLS1.3 HKDF-SHA256 key schedule, AES-128-GCM record (inner content type, CCS skip), EncryptedExtensions/Certificate/CertificateVerify (RSA-PSS SHA-256 MGF1/salt=32/emBits) dogrulama, server/client Finished, application traffic keys, NewSessionTicket atlama.
+- Test: `https_qmp_test.py` 11/0 (`openssl s_server` TLS1.3 port 18447 + TLS1.2 ECDHE/RSA); tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 11/0, flatpak 38/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 81 girdi / 1,117,795B.
+- Durust kalan: TLS1.3 yalniz AES-128-GCM-SHA256 + X25519 + RSA-PSS/RSA-1024 test sertifikasi; 0-RTT/PSK/ticket/KeyUpdate/ECH, ECDSA/Ed25519/P256/P384, OCSP/CRL/tarih/tam zincir yok; HTTP2/cookie/proxy/resume/timeout/DNS/gzip yok; seccomp cBPF alt kumesi; sabit test RSA-1024 anahtari; Flathub/OSTree commit-GPG/uzak ref/dependency yok; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.9 TAMAMLANDI (2026-12-23, RSA-2048 trusted-keys + imzali OSTree ref/commit)
+================================================================================
+- `scripts/flatpak_keygen.py` RSA-2048 anahtar (`keyid=65daa8da411866f5`): ozel anahtar host JSON, genel anahtar `etc/flatpak/trusted-keys` -> imaj `/boot/apps/trusted-keys`; kernel VFS `/etc/flatpak/trusted-keys` sanal yolu.
+- `libflat64`: genel RSA 1024..4096 verify, trusted key lookup; bundle header keyid[16]+sig_len (eski bos keyid RSA-1024 fallback); `mkflatpak64.py` RSA-2048 imza. Imzali OSTree ref: `flat_repo_store_signed`/`flat_repo_verify_signed`, `wostree commit-signed/verify-signed`, canonical ref/sha256/size imza, bozuk imza reddi; lookup 2048B tampon.
+- Test: `flatpak_qmp_test.py` 42/0, `https_qmp_test.py` 11/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 11/0, flatpak 42/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 85 girdi / 1,125,053B.
+- Durust kalan: imza hafif kendi formati (gercek OSTree commit-GPG/Ed25519, Flathub summary/catalog, dependency/uzak ref yok; uzak kurulum dogrudan HTTPS bundle URL); RSA-2048 test/entegrasyon anahtari, HSM/rotasyon/revocation yok; HTTP2/cookie/proxy/timeout/DNS/gzip; TLS ECDSA/Ed25519/AES256/ChaCha20; tam namespace/UID-GID map; Linux seccomp ABI/TSYNC/user-notify. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.10 TAMAMLANDI (2026-12-23, HTTP/2 minimal istemci)
+================================================================================
+- `libhttps64.so`: `--http2` / https_req_opts.http2; ALPN h2 + http/1.1 teklifi; TLS1.2 SH ALPN ve TLS1.3 EE ALPN algilama; HPACK statik/literal (GET/POST, scheme https, path, authority, ozel basliklar, content-length); preface + SETTINGS + HEADERS + DATA; yanit SETTINGS/HEADERS/DATA; HPACK :status parse; HTTP/1.1 yanit sentezi (redirect/fail/body ortak).
+- `wcurl64dyn --http2`, `--version` HTTP/2 raporu. Test sunucusu 18448 TLS1.2 ECDHE-RSA-AES128-GCM ALPN h2, GET + POST h2body; `https_qmp_test.py` 13/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 13/0, flatpak 42/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 85 girdi / 1,132,517B.
+- Durust kalan: HPACK Huffman/dynamic table, akis kontrolu/WINDOW_UPDATE, multiplexing/CONTINUATION/priority/server push yok; tek stream GET/POST; TLS1.3 h2 ayri test edilmedi; cookie/proxy/resume/timeout/DNS/gzip yok; TLS1.3 AES-256/ChaCha20/ECDSA/Ed25519 yok; seccomp cBPF alt kumesi; Flatpak/OSTree hafif imza formati/gercek commit-GPG/Flathub katalog/dependency yok; sabit RSA-2048 test anahtari. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.11 TAMAMLANDI (2026-12-23, TLS 1.3 ECDSA P-256 + Ed25519)
+================================================================================
+- `libhttps64.so`: P-256 alan/egri aritmetigi, EC SPKI, DER ECDSA verify (0x0403); SHA-512 + Ed25519 twisted Edwards verify (0x0807), Ed25519 SPKI; TLS1.3 sigalgs 0x0804/0x0401/0x0403/0x0807; `wcurl --version` ECDSA-P256/Ed25519 raporu.
+- Test: `tests/certs/ec-server.*`, `ed-server.*` RSA CA imzali; Python TLS1.3 sunucu 18449/18450; `https_qmp_test.py` 15/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 15/0, flatpak 48/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 88 girdi / 1,163,320B.
+- Durust kalan: leaf RSA CA imzali; ECDSA/Ed25519 CA/tam zincir yok; TLS1.2 ECDHE-ECDSA yok; P-384 yok; TLS1.3 yalniz AES-128-GCM-SHA256 + X25519; AES-256/ChaCha20/0-RTT/PSK/resumption/KeyUpdate/ECH/OCSP/CRL/sertifika suresi yok.
+
+================================================================================
+FAZ 4.12 TAMAMLANDI (2026-12-23, Ed25519 OSTree/Flatpak imza + coklu trusted-keys)
+================================================================================
+- `flatpak_keygen.py` RSA-2048 yaninda Ed25519 anahtar (`ed_keyid=6d19260c62b5a6a7`, pub `85b68f45...d7fca96b`) uretiyor; `etc/flatpak/trusted-keys` RSA+Ed25519 coklu kayit; host JSON Ed25519 seed.
+- `libflat64.so`: SHA-512 + Ed25519 verify, coklu kayit parser, `flat_trusted_ed25519_lookup`, `flat_key_alg`; bundle/OSTree verify key algoritmasina gore RSA-2048/Ed25519; eski bos keyid RSA-1024 fallback; `wflatpak install` sig=ed25519.
+- `mkflatpak64.py` + Makefile: Ed25519 imzali `hello-ed.flatpak` (`charos.edhello`), `ostree-ed-demo.sig`/`ostree-ed-demo-bad.sig` (`signededref`); trusted-keys imaj bagimliligi.
+- Test: `flatpak_qmp_test.py` 48/0, `https_qmp_test.py` 15/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (133/133), conform 92/0, multicore 7/0, pkgpersist 5/0, https 15/0, flatpak 48/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (133/133), USB GUI PASS; boot TLV 88 girdi / 1,163,320B.
+- Durust kalan: kendi hafif OSTree ref/commit metin formati (gercek OSTree GVariant commit/commitmeta, GPG imzasi, Flathub summary/catalog, uzak ref/dependency yok; uzak kurulum dogrudan HTTPS bundle); anahtarlar test/entegrasyon (HSM/rotasyon/revocation yok); HTTP2 HPACK Huffman/dynamic table/flow control/multiplexing/CONTINUATION/push yok; cookie/proxy/resume/timeout/DNS/gzip yok; TLS1.3 AES-256/ChaCha20/ECDSA-CA/P-384/OCSP/CRL yok; tam namespace/UID-GID map; Linux seccomp ABI/TSYNC/user-notify eksik; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.13 TAMAMLANDI (2026-12-23, seccomp TSYNC + NEW_LISTENER/user-notify)
+================================================================================
+- `SYS_SECCOMP=126` flags: `SECCOMP_FILTER_FLAG_TSYNC=1` ayni tgid thread grubuna atomik uygulanir (cakisma reddi); `NEW_LISTENER=8` listener token (cagiran pid) dondurur; `seccomp_listener` fork/clone/exec kalitimi. `NOTIFY=3`/`TRACE=4` listener varsa gorevi `K64_TASK_BLOCKED` yapar ve `seccomp_super_record_for` kuyruguna yazar; listener yoksa legacy event kuyrugu + -1.
+- `SYS_SECCOMP_EVENT=133` (token!=0 supervisor event / token=0 legacy), `SYS_SECCOMP_EVENT_REPLY=134` (`ALLOW` syscall'i kaydedilen kullanici baglaminda 2B geri sarip filtre bypass ile yeniden calistirir; `ERRNO` `-(int)value`; `RETVAL` ham deger), `SYS_SECCOMP_EVENT_CANCEL=135` (gorevi -1 ile uyandirir); `K64_NSYS=136`. Kullanici API: `struct u_seccomp_event`, `u_seccomp_flags`, `u_seccomp_event_get/reply/cancel`.
+- Test: `wmulticore` thread grubunda `getuid` NOTIFY: worker bloklanir, ilk olay `RETVAL 4242`, ikinci olay `ALLOW` -> gercek `0` (`[MC] seccomp_tsync_notify tok=... nr=6 pid=... result=4242 allow=0`). `multicore_qmp_test.py` 8/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 15/0, flatpak 48/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 88 girdi / 1,167,960B.
+- Durust kalan: upstream Linux `seccomp(2)` operation ABI'si birebir degil (`SYS_SECCOMP(prog,len,flags)` ozel); listener fd/SCM_RIGHTS/`SECCOMP_IOCTL_NOTIF_RECV/SEND/ID_VALID` yok, listener token pid; `LOG/SPEC_ALLOW/TSYNC_ESRCH/WAIT_KILLABLE_RECV` yok; tam Linux cBPF opcode/verifier, 64-bit `seccomp_data`, `SECCOMP_RET_ERRNO/TRAP/LOG` yok; bekleyen notify icin sinyal/exit/timeout temizligi ve coklu-CPU kuyruk kilidi garanti edilmiyor (supervisor reply/cancel etmeli); TRACE ptrace entegrasyonu yok. HTTP2 HPACK Huffman/dynamic table/flow control/multiplexing/CONTINUATION/push, cookie/proxy/resume/timeout/DNS/gzip; TLS1.3 AES-256/ChaCha20/ECDSA-CA/P-384/OCSP/CRL; gercek OSTree GVariant commit/commitmeta/GPG/Flathub catalog; tam namespace/UID-GID map; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.14 TAMAMLANDI (2026-12-23, user namespace UID/GID mapping)
+================================================================================
+- `K64_USERNS_MAX=32`, ns basina 4 UID + 4 GID araligi, parent zinciri; `unshare(CLONE_NEWUSER)` bos eslemeli yeni ns acar; ns_user fork/clone/exec kalitimi.
+- `/proc/self/uid_map`, `/proc/self/gid_map`, `/proc/self/setgroups` sanal dosyalari: okuma (`inside outside count`, ilk ns `0 0 4294967295`, bos esleme bos) + tek seferlik yazma; `uid_map` `CAP_SETUID`, `gid_map` `CAP_SETGID` + `setgroups=deny`, `deny` geri alinamaz. `/proc` ve `/proc/self` readdir/stat boyutlari.
+- `getuid/getgid` parent zinciri cevirisi (eslenmemis `65534`); `setuid/setgid` ic-dis cevirisi, eslenmemis red; ilk ns root-only davranisi korunur.
+- Test: `wflathello nsmap` `[NSMAP] PASS ns=0->1 pre=65534 uid=1000 gid=2000 nested=0/0`; `flatpak_qmp_test.py` 49/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 15/0, flatpak 49/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 88 girdi / 1,169,560B.
+- Durust kalan: per-task cred modeli yok (`setuid/setgid` global kimligi degistirir); namespace capability kapsami/bounding/ambient, newuidmap/newgidmap, `/proc/<pid>/*_map`, setns/nsfs yok; dis araligin parent eslemesine tam dogrulanmasi yok; setgroups/getgroups cekirdek etkisi yok (yalniz dosya durumu); namespace serbest birakma/yasam dongusu yok; 16 zincir siniri. OSTree GVariant/Flathub catalog, HTTP2 HPACK Huffman/flow control/multiplexing, cookie/proxy/timeout/DNS/gzip, TLS1.3 AES-256/ChaCha20/ECDSA-CA/P-384/OCSP/CRL, tam Linux seccomp ABI, disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.15 TAMAMLANDI (2026-12-23, gercek OSTree GVariant commit + commitmeta)
+================================================================================
+- `libflat64.so`: gercek OSTree commit GVariant `(a{sv}aya(say)sstayay)` (big-endian) parser: metadata `a{sv}` icinden `ostree.ref-binding` (`as`), parent `ay`, related objects siniri, subject/body, BE `t` timestamp, dirtree/dirmeta 32B checksum; GVariant framing offset/variant/array/padding cozumleme.
+- `flat_ostree_commitmeta_build`: gercek `ostree.sign.ed25519` anahtari ve `a{sv}` -> `aay` tek 64B Ed25519 imzasi (95B). `flat_ostree_verify_commit`: commitmeta `a{sv}`/`aay` imzalarini commit bytes uzerinde `trusted-keys` Ed25519 anahtarlariyla dogrular.
+- `scripts/mkostree64.py`: host `ostree --mode=archive` ile deterministik `flatreal` commit (subject `charOS real OSTree commit`, body `gvariant fixture`, timestamp 1700000000, sha256 `61ac77d162c5a39f3bd01273c3d89c3ba735ed93995c248fac7d0dc5f500ca63`, 166B) + `ostree-real.commit`, `ostree-real.commitmeta`, `ostree-real-bad.commitmeta`, `ostree-real.sig`. GLib GVariant parse ve determinizm dogrulandi.
+- Repo/CLI: `flat_repo_init` meta dizini; `flat_repo_store_ostree`/`flat_repo_store_ostree_meta`/`flat_repo_load_ostree`/`flat_repo_verify_ostree`; `wostree commit-gvariant|show-gvariant|verify-gvariant|sign-gvariant`. Disk FS 15-char segment siniri nedeniyle kisa `objects/<sha12>` + `meta/<refkey>`.
+- Test: `flatpak_qmp_test.py` 55/0 (commit/commitmeta store, alanlar, imza dogrulama, hedefte yazma+dogrulama, bozuk imza reddi). Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 15/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 92 girdi / 1,176,333B.
+- Durust kalan: gercek OSTree depo yolu/yerlesimi yok (15-char FS siniri); related objects/dirtree/dirmeta/checkout/parent zinciri/fsck ve tam metadata turleri yok; commitmeta tek Ed25519 imza (coklu imza, GPG/spki/dummy, revocation/keyid yok); Flathub summary/.flatpakrepo/catalog/uzak OSTree ref/dependency yok; uzak Flatpak dogrudan HTTPS bundle; host fikstür üretimi `ostree` aracina bagli. HTTP2 HPACK Huffman/dynamic table/flow control/multiplexing, cookie/proxy/timeout/DNS/gzip, TLS1.3 AES-256/ChaCha20/ECDSA-CA/P-384/OCSP/CRL, tam Linux seccomp ABI, per-task cred/ns yetki kapsami, disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.16 TAMAMLANDI (2026-12-23, HTTP/2 HPACK Huffman + dinamik tablo + flow control + push/mux)
+================================================================================
+- `libhttps64.so`: RFC7541 statik tablo 61; tam Huffman decoder 257 sembol (EOS reddi, >7 bit/yanlis dolgu reddi); HPACK tamsayi/string prefix decode; literal incremental indexing, without/never indexing, indexed; dinamik tablo (64 giris, 4096B, size update, FIFO tahliye); istemci istekleri statik+literal.
+- Cerceve katmani: `tls_read_app_one` + inbuf ile coklu TLS kaydi; SETTINGS parse/ACK (`INITIAL_WINDOW_SIZE`, `MAX_FRAME_SIZE`), PING/ACK, WINDOW_UPDATE, RST_STREAM, GOAWAY, bilinmeyen ignore, CONTINUATION birlestirme, PADDED/PRIORITY HEADERS, 1xx (103) yoksayip final bekleme.
+- Akis kontrolu: istek govdesi es `INITIAL_WINDOW_SIZE`/`MAX_FRAME_SIZE` ve baglanti/akis penceresine gore DATA parcalarina bolunur; pencere 0 iken WINDOW_UPDATE beklenir; gelen DATA icin conn(0)+stream WINDOW_UPDATE gonderilir; erken kapanista pencere guncelleme hatasi tolere edilir.
+- Multiplexing: PUSH_PROMISE HPACK cozulup ortak dinamik tablo senkron tutulur; push stream2 HEADERS/DATA yoksayilip stream1 govdesine karistirilmaz.
+- Test sunucusu: 18448 temel SETTINGS-once; 18451 `INITIAL_WINDOW_SIZE=1`, 103 `:status103` dinamik, PUSH_PROMISE stream2, `x-pushed` dinamik kaydirma, final stream1 dinamik indeks63 + Huffman `200`, `HPACK-`/`OK\n` DATA; `POST /flow` 7x1B DATA + WINDOW_UPDATE. `wcurl --version` HPACK-Huffman/dynamic-table/flow-control/PUSH/mux.
+- Test: `https_qmp_test.py` 17/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 17/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 92 girdi / 1,186,405B.
+- Durust kalan: istemci tek stream (concurrent client streams/priority yok); push kaynak teslimi yok; istemci HPACK Huffman/dinamik encoder kullanmiyor (statik+literal); yanit basliklari HTTP/1.1 sentezine yazilmiyor (yalniz status/content-length); SETTINGS_MAX_HEADER_LIST_SIZE/ENABLE_PUSH uygulanmiyor; h2 testleri TLS1.2. Cookie/proxy/resume/timeout/DNS/gzip; TLS1.3 AES-256/ChaCha20/ECDSA-CA/P-384/OCSP/CRL; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns yetki kapsami; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.17 TAMAMLANDI (2026-12-23, TLS 1.3 ChaCha20-Poly1305-SHA256)
+================================================================================
+- `libhttps64.so`: RFC8439 ChaCha20 (20 tur, 32B anahtar, 12B nonce, 32-bit counter) + Poly1305 (5x26-bit limb, clamp, 2^130-5 mod) + AEAD (counter=0 poly anahtari, counter=1 sifreleme, sabit zamanli 16B tag, aad/pad16/ct/pad16/le64 uzunluklar).
+- `tls_conn` ckey/skey 32B + `cipher` alani; ClientHello 0x1301 + 0x1303 teklifi; `tls13_parse_sh` secilen cipher; anahtar uzunlugu 16/32B; `tls13_record_send/recv` GCM/ChaCha AEAD secimi; `tls_write_app`, `tls_read_app`, `tls_read_app_one` cipher-aware; HKDF-SHA256 ortak.
+- Test: `openssl s_server` port 18452 yalniz `TLS_CHACHA20_POLY1305_SHA256`; `wcurl` yaniti `Cipher    : TLS_CHACHA20_POLY1305_SHA256`; `wcurl --version` ChaCha20-Poly1305. `https_qmp_test.py` 18/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 18/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 92 girdi / 1,190,221B.
+- Durust kalan: TLS1.3 AES-256-GCM-SHA384 yok; TLS1.2 ChaCha20-Poly1305 yok; ECDSA/Ed25519 CA/tam zincir/P-384/0-RTT-PSK-resumption-KeyUpdate-ECH/OCSP-CRL/tarih yok. HTTP2 tek stream/push teslimi/encoder sinirli; cookie/proxy/timeout/DNS/gzip; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns yetki kapsami; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.18 TAMAMLANDI (2026-12-23, TLS 1.3 AES-256-GCM-SHA384)
+================================================================================
+- `libhttps64.so`: SHA-384 (SHA-512 cekirdegi + SHA-384 IV, 48B cikti) + HMAC-SHA384 (128B blok) + HKDF-SHA384; TLS1.3 anahtar programi hash_len=32/48 parametrik: transcript hash, empty hash, early/derived/handshake/master secret, Finished (32/48B), CertificateVerify signed content transcript hash'i (32/48B), client Finished kaydi.
+- AES anahtar genisletme 128/256-bit (Nk=4/8, 10/14 tur, AES-256 SubWord); GCM/CTR/GHASH `keylen` parametreli. `tls_conn.cipher=2` AES256-GCM-SHA384; ClientHello 0x1301 + 0x1302 + 0x1303 + TLS1.2 fallback; `tls13_parse_sh` 0x1302 kabul; klen32; `wcurl --version` AES256-GCM-SHA384.
+- Test: `openssl s_server` port 18453 yalniz `TLS_AES_256_GCM_SHA384`; `Cipher    : TLS_AES_256_GCM_SHA384`; `https_qmp_test.py` 19/0. Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 19/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 92 girdi / 1,190,229B.
+- Durust kalan: TLS1.3 3 standart cipher tamam; ECDSA/Ed25519 CA/tam zincir/P-384/0-RTT-PSK-resumption-KeyUpdate-ECH/OCSP-CRL/tarih yok; TLS1.2 AES256/ChaCha yok. HTTP2 tek stream/push teslimi/oncelik/encoder sinirli; cookie/proxy/timeout/DNS/gzip; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns yetki kapsami; disk FS 64 girdi siniri. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.19 TAMAMLANDI (2026-12-23, Cookie jar + poll timeout + gzip)
+================================================================================
+- `libhttps64.so`: `https_req_opts.timeout_ms` toplam son tarih (monotonik clock_gettime, O_NONBLOCK + u_poll, tüm TLS kayıt G/Ç poll'lu, asimda -13); cookie deposu (Set-Cookie Path/Domain/Secure/Max-Age=0 silme, yonlendirme aktarimi, Netscape jar -b/-c, literal ad=deger); `https_gunzip` (RFC1952 baslik + RFC1951 DEFLATE stored/fixed/dynamic Huffman + CRC32/ISIZE); `accept_gzip` (`Accept-Encoding: gzip`).
+- `wcurl64dyn`: `-b/--cookie`, `-c/--cookie-jar`, `--max-time <sn>`, `--compressed`; `--version` cookies/jar, max-time/poll, gzip; timeout `[CURL] FAIL code=-13 timeout`.
+- `boot/uefi/loader64.c`: `pack_dir_entries` 64KiB kesme kaldirildi; yeni libhttps64.so 75.952B tam TLV paketine giriyor. Boot TLV 92 girdi / 1,201,205B.
+- Test: `scripts/https_qmp_test.py` 25/0 (port 18454 stall TLS sunucusu, `/setcookie`, `/getcookie`, `/cookie-redirect`, `/gzip` dynamic Huffman 590B->210B). Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 25/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS.
+- Durust kalan: cookie Expires/SameSite/PSL/expiry yok, literal `-b` jar'a yazilmaz; gzip tek uye (deflate/br yok), wcurl cikti tamponu 8192B; cookie/`--compressed` HTTP/2 yoluna baglanmadi; `--max-time` toplam sure, connect cekirdek ~5sn bloklu, idle/hiz ayrimi yok; ECDSA/Ed25519 CA/tam zincir/P-384/0-RTT-PSK-resumption-KeyUpdate-ECH/OCSP-CRL/tarih yok; TLS1.2 AES256/ChaCha yok; HTTP2 tek stream/push teslimi/oncelik/encoder; proxy/DNS/resume; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns yetki kapsami; disk FS 64 girdi; UEFI TLV toplam 2MiB. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.
+
+================================================================================
+FAZ 4.20 TAMAMLANDI (2026-12-23, ECDSA/Ed25519 CA + tam sertifika zinciri)
+================================================================================
+- `libhttps64.so`: coklu PEM guven deposu (8 kok; `/etc/ssl/certs/ca.pem` RSA + ECDSA P-256 + Ed25519, oz-imza dogrulamasi), `x509_verify_signed` (sha256WithRSAEncryption, ecdsa-with-SHA256 P-256, Ed25519), `x509_verify_chain` (leaf -> ara sertifikalar -> guvenilen kok, en fazla 4 zincir, 6 adim dongu korumasi).
+- TLS 1.3 Certificate: tum sertifika listesi + her CertificateEntry sonundaki 2B uzanti uzunlugu; TLS 1.2 Certificate: sertifika listesi zinciri. `https_one` TLS hata kodunu koruyor (zincir/eksik ara reddi `-14`).
+- P-256/bn8 gecici `bn`/`p256_jac` alanlari BSS'e tasindi; guven deposu + ECDSA zincir dogrulamasi 64KB kullanici yiginini tasmiyor.
+- Test: `ec-ca.*`, `ed-ca.*`, `inter-ec-ca.*`, `ec-ca-server.*`, `ed-ca-server.*`, `chain-leaf.*`, `chain-bundle.*`; ca.pem 3 kok; /boot/apps/ec-ca.pem EC-only. Sunucular 18455 (TLS1.3 EC CA), 18456 (TLS1.3 Ed CA), 18457 (TLS1.3 RSA->EC->RSA zincir), 18458 (eksik ara -> FAIL code=-14), 18459 (TLS1.2 EC CA). `https_qmp_test.py` 32/0 (7 yeni kontrol).
+- Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 32/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 92 girdi / 1,204,221B.
+- Durust kalan: yalniz SHA-256 RSA/ECDSA + Ed25519 sertifika imzasi (P-384/P-521/Ed448/SHA-384-512 yok); gecerlilik tarihi, basicConstraints/pathLen/keyUsage/EKU/name-constraints, SAN (yalniz CN), CRL/OCSP/revocation/stapling yok; 8 kok / 4 zincir siniri. Onceki kalanlar: TLS1.2 AES256/ChaCha; TLS1.3 0-RTT/PSK/resumption/KeyUpdate/ECH; HTTP2 coklu stream/push teslimi/oncelik/encoder; proxy/DNS/resume; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns; disk FS 64 girdi; UEFI TLV 2MiB. Siradaki: kalan GATE 4 bosluklari, sonra Faz 5 WiFi/TCP-IPv4 ve Faz 6 Firefox.

@@ -231,14 +231,17 @@ int e1000_send(const uint8_t* data, int len) {
     if (!e_present || !data || len <= 0) return -1;
     if (len > NIC_BUF_SIZE) len = NIC_BUF_SIZE;
     int idx = tx_tail;
-    /* önceki desc hâlâ meşgulse dön */
-    if (txq[idx].status & TD_STAT_DD) return -1;
-    if (txq[idx].cmd) return -1;
+    /* 5.2b: e1000_send senkron (DD bekler); bu yüzden yuva artık boştur.
+     * Eski kod DD bitini 'meşgul' sanıp 32 gönderimden sonra halka
+     * başına dönünce tüm TX'i kalıcı olarak reddediyordu. DD'yi temizle. */
+    txq[idx].status = 0;
+    txq[idx].cmd = 0;
     memcpy(tx_bufs[idx], data, len);
     txq[idx].addr = (uint64_t)(uintptr_t)tx_bufs[idx];
     txq[idx].length = (uint16_t)len;
     txq[idx].cmd = TD_CMD_EOP | TD_CMD_IFCS | TD_CMD_RS;
     txq[idx].status = 0;
+    __asm__ volatile("" ::: "memory");
     e_write(E1000_TDT, (uint32_t)(idx + 1) % NIC_TX_DESC);
     /* DD bitini bekle */
     for (volatile int i = 0; i < 5 * 1000 * 1000; i++) {

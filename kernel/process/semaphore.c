@@ -1,5 +1,6 @@
 #include <process/semaphore.h>
 #include <process/task.h>
+#include <process/signal.h>
 #include <string.h>
 #include <drivers/vga.h>
 #include <drivers/serial.h>
@@ -43,10 +44,30 @@ int sem_wait_id(int sem_id) {
         }
         // block
         if (s->wait_count >= 16) { spin_unlock_irqrestore(&s->lock, flags); return -1; }
+        /* EINTR: bloklamadan önce pending sinyal varsa uykuya girme */
+        if (signal_has_pending(task_current())) {
+            spin_unlock_irqrestore(&s->lock, flags);
+            return -1;
+        }
         s->wait_queue[s->wait_count++] = task_current();
         task_current()->state = TASK_BLOCKED;
         spin_unlock_irqrestore(&s->lock, flags);
         schedule();
+        /* EINTR: sinyal uyandırdıysa bekleme kaydını kuyruktan çıkarıp dön.
+         * Aksi halde kuyruk şişer ve sonraki sem_post bizi sahte uyandırır. */
+        if (signal_has_pending(task_current())) {
+            spin_lock_irqsave(&s->lock, &flags);
+            for (int i = 0; i < s->wait_count; i++) {
+                if (s->wait_queue[i] == task_current()) {
+                    for (int j = i; j + 1 < s->wait_count; j++)
+                        s->wait_queue[j] = s->wait_queue[j + 1];
+                    s->wait_count--;
+                    break;
+                }
+            }
+            spin_unlock_irqrestore(&s->lock, flags);
+            return -1;
+        }
         // woken, loop to try again
     }
 }

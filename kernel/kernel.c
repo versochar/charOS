@@ -13,6 +13,8 @@
 #include <memory/pmm.h>
 #include <memory/mb2.h>
 #include <memory/kheap.h>
+#include <memory/swap.h>
+#include <drivers/blk.h>
 #include <drivers/rtc.h>
 #include <core/syscall.h>
 #include <core/verify.h>
@@ -32,6 +34,9 @@
 #include <test/selftest.h>
 #include <core/apic.h>
 #include <fs/chfs.h>
+#include <fs/chfs_vfs.h>
+#include <fs/diskfs_vfs.h>
+#include <net/socket.h>
 #include <process/signal.h>
 #include <process/pipe.h>
 #include <fs/proc.h>
@@ -85,6 +90,9 @@
 #include <drivers/acpi.h>
 #include <drivers/dev.h>
 #include <fs/diskfs.h>
+#include <core/stackprot.h>
+#include <core/cpu_sec.h>
+#include <security/lsm.h>
 
 /* Multiboot header bilgisini sakla (global değişkenler) */
 uint32_t multiboot_magic = 0;
@@ -125,6 +133,16 @@ void kernel_main(uint32_t magic, uint32_t mboot_ptr)
 
     serial_init();
 
+    /* 3A: çekirdek stack canary'sini rastgeleleştir (derleyici koruması etkin) */
+    {
+        uint32_t g0 = __stack_chk_guard;
+        stack_chk_init();
+        if (__stack_chk_guard != g0 && __stack_chk_guard != 0)
+            serial_puts("[SEC] kernel stack canary [PASS]\n");
+        else
+            serial_puts("[SEC] kernel stack canary [FAIL]\n");
+    }
+
     /* 26A: UEFI/multiboot2 -> mb1 normalizasyonu (pmm/fb aynı düzende okur) */
     mboot_ptr = boot_info(magic, mboot_ptr);
     multiboot_ptr = mboot_ptr;
@@ -155,6 +173,45 @@ void kernel_main(uint32_t magic, uint32_t mboot_ptr)
     vga_puts("[3A] Paging init...\n"); serial_puts("[3A] Paging init...\n");
     paging_init();
     vga_puts("[3A] Paging OK\n"); serial_puts("[3A] Paging OK\n");
+    /* 3I: 32-bit kernel KASLR tabani (boot.s self-relocation) */
+    {
+        extern uint8_t kernel_image_start[];
+        uint32_t kbase = (uint32_t)(uintptr_t)kernel_image_start;
+        serial_puts("[3I] 32-bit kernel KASLR base=0x"); serial_puthex(kbase);
+        serial_puts(" slide=0x"); serial_puthex(kbase - 0x100000u); serial_puts("\n");
+        if (kbase >= 0x200000u && kbase < 0x600000u && (kbase & 0xFFFu) == 0 &&
+            kbase != 0x100000u) {
+            serial_puts("[3I] 32-bit kernel KASLR [PASS]\n");
+            vga_puts("[3I] 32-bit kernel KASLR [PASS]\n");
+        } else {
+            serial_puts("[3I] 32-bit kernel KASLR [FAIL]\n");
+            vga_puts("[3I] 32-bit kernel KASLR [FAIL]\n");
+        }
+    }
+    /* 3H: CR0.WP=1 + kernel metni salt-okunur (RO) dogrulamasi */
+    if (paging_wp_selftest() == 0) {
+        serial_puts("[3H] WP=1 kernel text RO [PASS]\n");
+        vga_puts("[3H] WP=1 kernel text RO [PASS]\n");
+    } else {
+        serial_puts("[3H] WP=1 kernel text RO [FAIL]\n");
+        vga_puts("[3H] WP=1 kernel text RO [FAIL]\n");
+    }
+
+    /* 3C: SMEP/SMAP (CR4 bit 20/21) — kullanıcı sayfalarından kod çalıştırma
+     * ve AC=0 iken kullanıcı verisine erişim engellenir (STAC/CLAC sarmalı). */
+    cpu_sec_init();
+    {
+        int cs_ok = (cpu_sec_selftest() == 0);
+        serial_puts("[SEC] SMEP="); serial_puthex((uint32_t)cpu_sec_smep_on);
+        serial_puts(" SMAP="); serial_puthex((uint32_t)cpu_sec_smap_on);
+        serial_puts(cs_ok ? " [PASS]\n" : " [FAIL]\n");
+    }
+    /* 3D: LSM hook çatısı (varsayılan izin; politika kuralları eklenebilir) */
+    lsm_init();
+    if (lsm_selftest())
+        serial_puts("[SEC] LSM hook chain [PASS]\n");
+    else
+        serial_puts("[SEC] LSM [FAIL]\n");
 
     vga_puts("[3B] PMM init...\n"); serial_puts("[3B] PMM init...\n");
     pmm_init(mboot_ptr); pmm_test();
@@ -289,6 +346,13 @@ void kernel_main(uint32_t magic, uint32_t mboot_ptr)
     /* 7A: chFS */
     vga_puts("[7A] chFS init...\n"); serial_puts("[7A] chFS init...\n");
     chfs_init();
+    /* chFS'yi VFS çekirdeğine bağla (kök "/" -> chFS kökü). Mevcut
+     * syscall'lar hâlâ doğrudan chFS çağırıyor; bu katman kademeli geçişin
+     * temelidir (bkz. docs/ARCHITECTURE.md VFS bölümü). */
+    if (chfs_vfs_init() == 0)
+        serial_puts("[7A] chFS VFS adapter mounted\n");
+    else
+        serial_puts("[7A] chFS VFS adapter FAILED\n");
     // 12C: exec test için flat binary'yi chFS'e yaz
     extern uint8_t exec_test_start[], exec_test_end[];
     {
@@ -988,7 +1052,35 @@ void kernel_main(uint32_t magic, uint32_t mboot_ptr)
 
     /* 13H: On-disk kalıcı FS (virtio-blk üstü) */
     vga_puts("[13H] diskfs init...\n"); serial_puts("[13H] diskfs init...\n");
-    diskfs_boot();
+    {
+        /* 32J: swap alanı — diskfs'in kuyruğunda (son 1MB). Yalnız ham
+         * virtio-blk diskinde güvenlidir; NVMe varsa GPT yedek başlığı disk
+         * sonundadır, bu yüzden otomatik swap açılmaz. */
+        uint32_t cap = blk_present() ? blk_capacity() : 0;
+        if (!nvme_present() && cap > 8192u) {
+            uint32_t sw_sec = 2048u; /* 1MB = 256 x 4KB slot */
+            uint32_t dfs_limit = cap - sw_sec;
+            diskfs_boot_limited(dfs_limit);
+            if (diskfs_mounted_sectors() > 0 &&
+                diskfs_mounted_sectors() <= dfs_limit) {
+                swap_init(dfs_limit, sw_sec / (PMM_PAGE_SIZE / 512));
+                swap_test();
+            } else {
+                serial_puts("[SWAP] no area reserved (diskfs uses full disk)\n");
+            }
+        } else {
+            diskfs_boot();
+            if (nvme_present())
+                serial_puts("[SWAP] disabled (NVMe/GPT tail reserved)\n");
+        }
+        /* 1.2: diskfs'i VFS'e bağla (/disk). diskfs mount edilmişse sb hazır. */
+        if (diskfs_vfs_init() == 0) {
+            serial_puts("[VFS] diskfs adapter mounted at /disk\n");
+            vga_puts("[VFS] diskfs adapter mounted at /disk\n");
+        } else {
+            serial_puts("[VFS] diskfs adapter not mounted\n");
+        }
+    }
     vga_puts("[13H] done\n"); serial_puts("[13H] done\n");
 
     /* 28E: HD Audio (Intel HDA) */
@@ -1108,6 +1200,7 @@ void kernel_main(uint32_t magic, uint32_t mboot_ptr)
     /* 8B: Ağ (Network) */
     vga_puts("[8B] Network init...\n"); serial_puts("[8B] Network init...\n");
     net_init();
+    socket_init();
     vga_puts("[8B] Network OK\n"); serial_puts("[8B] Network OK\n");
 
     /* 21A: gerçek e1000 + ARP/ICMP/UDP çevrimi (slirp gateway 10.0.2.2) */

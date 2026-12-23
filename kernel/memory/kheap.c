@@ -21,19 +21,16 @@ struct block_header {
 
 static uint8_t* heap_start = 0;
 static uint8_t* heap_end = 0;
-static uint8_t* heap_max = 0; // 8MB identity limit for now
+static uint8_t* heap_max = 0; // Dynamic limit (grows as needed)
 static struct block_header* head = 0;
 static spinlock_t kheap_lock = SPINLOCK_INIT;
 
 static void kheap_expand(size_t needed) {
     // Needed size + header, page aligned
     size_t to_alloc = (needed + sizeof(struct block_header) + 0xFFF) & ~0xFFF;
-    // En basit: static heap içindeyiz (0-8MB identity), sadece heap_end'i ilerlet
-    // PMM'den frame alıp paging_map ile yeni sayfaları map etmemiz gerekir eğer heap_max'a ulaştıysak
-    // Şimdilik 0-8MB identity olduğu için sadece heap_end kontrolü yeterli
+    
     if (heap_end + to_alloc > heap_max) {
-        // Yeni frame'ler allocate edip map'le (8MB sonrası için)
-        // 8MB = 0x800000, sonrası için paging_map gerekir
+        // Yeni frame'ler allocate edip map'le
         uint32_t needed_pages = (to_alloc + 0xFFF) / 0x1000;
         for (uint32_t i = 0; i < needed_pages; i++) {
             uint32_t phys = pmm_alloc_frame();
@@ -43,19 +40,10 @@ static void kheap_expand(size_t needed) {
                 return;
             }
             uint32_t virt = (uint32_t)heap_end + i*0x1000;
-            // Eğer virt zaten 0-8MB içindeyse zaten mapped, tekrar map'e gerek yok
-            if (virt >= 0x800000) {
-                paging_map(virt, phys, PAGE_PRESENT | PAGE_RW);
-            } else {
-                // Identity bölgesinde phys frame'i zaten kullanımda sayılır ama pmm'den aldık
-                // Bu frame'i heap için kullanacağız, identity map zaten var ama phys farklı
-                // Aslında 0-8MB identity map'te her virt == phys, ama yeni phys'i aynı virt'te map'lemek için
-                // page table entry'yi overwrite etmemiz gerekir
-                paging_map(virt, phys, PAGE_PRESENT | PAGE_RW);
-            }
+            // Her zaman paging_map kullan (identity map overwrites PTE)
+            paging_map(virt, phys, PAGE_PRESENT | PAGE_RW);
         }
         heap_max = heap_end + to_alloc;
-        if (heap_max > (uint8_t*)0x800000) heap_max = (uint8_t*)0x800000; // şimdilik 8MB limit
     }
     // Yeni block oluştur heap_end'de
     struct block_header* new_block = (struct block_header*)heap_end;
@@ -78,14 +66,16 @@ static void kheap_expand(size_t needed) {
 
 void kheap_init(void) {
     uint32_t k_end = ((uint32_t)&kernel_end + 0xFFF) & ~0xFFF;
+    /* PMM bitmap/refcount kernel_end'te durur; onları ezmemek için heap
+     * PMM meta verisinin bittiği yerden başlamalı (pmm_init önce koşar). */
+    if (pmm_metadata_end > k_end) k_end = pmm_metadata_end;
     // 1MB hizala ve 2MB'dan başlat ki kernel ile çakışmasın ve page aligned olsun
     // kernel_end ~0x111000, heap_start 0x112000 olabilir ama 0x200000 daha güvenli (hole)
     // Spec'de heap için ayrı alan - biz kernel_end sonrası kullanıyoruz
     heap_start = (uint8_t*)k_end;
     // 4K hizalı olduğundan emin ol
-    heap_max = (uint8_t*)0x800000; // 8MB identity sınırı
+    heap_max = heap_start + KHEAP_INITIAL_SIZE; // Dynamic, will grow via kheap_expand
     heap_end = heap_start + KHEAP_INITIAL_SIZE;
-    if (heap_end > heap_max) heap_end = heap_max;
 
     head = (struct block_header*)heap_start;
     head->magic = KHEAP_MAGIC;

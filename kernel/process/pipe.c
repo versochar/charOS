@@ -1,5 +1,6 @@
 #include <process/pipe.h>
 #include <process/task.h>
+#include <process/signal.h>
 #include <memory/kheap.h>
 #include <string.h>
 #include <core/spinlock.h>
@@ -59,10 +60,21 @@ int pipe_write_block(struct pipe* p, const char* data, int len) {
     while (written < len) {
         uint32_t flags;
         spin_lock_irqsave(&p->lock, &flags);
+        /* Okuyucu yoksa yazma her zaman başarısız (EPIPE) - yalnızca tampon
+         * doluyken değil; aksi halde veri sessizce kaybolurdu. */
+        if (p->readers == 0) {
+            spin_unlock_irqrestore(&p->lock, flags);
+            return written > 0 ? written : -1;
+        }
         while (p->count == PIPE_SIZE) {
             if (p->readers == 0) {
                 spin_unlock_irqrestore(&p->lock, flags);
-                return -1; // broken pipe
+                return written > 0 ? written : -1; // broken pipe
+            }
+            /* EINTR: bloklamadan önce pending sinyal varsa uykuya girme */
+            if (signal_has_pending(task_current())) {
+                spin_unlock_irqrestore(&p->lock, flags);
+                return written > 0 ? written : -1;
             }
             // Block writer
             p->writer_wait = task_current();
@@ -70,6 +82,12 @@ int pipe_write_block(struct pipe* p, const char* data, int len) {
             spin_unlock_irqrestore(&p->lock, flags);
             schedule();
             spin_lock_irqsave(&p->lock, &flags);
+            /* EINTR: kısmi yazım varsa onu döndür, yoksa kesinti. */
+            if (signal_has_pending(task_current())) {
+                if (p->writer_wait == task_current()) p->writer_wait = 0;
+                spin_unlock_irqrestore(&p->lock, flags);
+                return written > 0 ? written : -1;
+            }
         }
         // Write one byte (or more if space)
         while (written < len && p->count < PIPE_SIZE) {
@@ -104,11 +122,23 @@ int pipe_read_block(struct pipe* p, char* buf, int len) {
                 spin_unlock_irqrestore(&p->lock, flags);
                 return 0; // EOF
             }
+            /* EINTR: bloklamadan önce pending sinyal varsa uykuya girme */
+            if (signal_has_pending(task_current())) {
+                spin_unlock_irqrestore(&p->lock, flags);
+                return -1;
+            }
             p->reader_wait = task_current();
             task_current()->state = TASK_BLOCKED;
             spin_unlock_irqrestore(&p->lock, flags);
             schedule();
             spin_lock_irqsave(&p->lock, &flags);
+            /* EINTR: sinyal uyandırdı. Veri boruda kalır (kayıp yok),
+             * bekleme kaydı temizlenir ki sonraki yazıcı bizi sahte uyandırmasın. */
+            if (signal_has_pending(task_current())) {
+                if (p->reader_wait == task_current()) p->reader_wait = 0;
+                spin_unlock_irqrestore(&p->lock, flags);
+                return -1;
+            }
         }
         while (read < len && p->count > 0) {
             buf[read] = p->data[p->read_pos];

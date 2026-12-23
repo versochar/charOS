@@ -32,6 +32,16 @@ int net_icmp_hit(void);
 void net_icmp_reset(void);
 int udp_sock_open(uint16_t lport);
 int udp_sock_send(int s, uint32_t dst_ip, uint16_t dport, const uint8_t* data, int len);
+/* 5.2e: genisletilmis UDP soket API'si */
+int udp_sock_recv(int s, uint8_t* out, int max);
+int udp_sock_recvfrom(int s, uint8_t* out, int max, uint32_t* sip, uint16_t* sport);
+int udp_sock_pending(int s);
+void udp_sock_close(int s);
+int udp_sock_set_port(int s, uint16_t lport);
 int net_selftest(void);
+
+/* 5.2b: TCP için ARP çözümleme kancaları (host order IP) */
+int  net_arp_lookup(uint32_t ip, uint8_t mac_out[6]);
+void net_arp_request(uint32_t ip);
 
 #endif

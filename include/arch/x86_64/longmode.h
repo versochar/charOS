@@ -11,6 +11,7 @@ typedef unsigned char u8;
 #define PML4_ENTRIES 512
 #define PDP_ENTRIES 512
 #define PD_ENTRIES 512
+#define PT_ENTRIES 512
 #define PAGE_PRESENT64  (1ULL << 0)
 #define PAGE_RW64       (1ULL << 1)
 #define PAGE_US64       (1ULL << 2)
@@ -19,13 +20,145 @@ typedef unsigned char u8;
 #define PAGE_PS64       (1ULL << 7)   /* 2MiB huge */
 #define PAGE_NX64       (1ULL << 63)
 
+/* 32AR/M1A: kullanici sanal adres penceresi (256MB, coklu PT) */
+#define K64_USER_VA_BASE      0x40000000ULL
+#define K64_USER_VA_END       0x50000000ULL
+/* GUI gorevleri icin sabit yerlesim (M1A) */
+#define K64_GUI_CODE_VA       0x40004000ULL
+#define K64_GUI_CODE_MAX      (32ULL * 4096ULL)
+#define K64_GUI_STACK_BASE    0x40028000ULL
+#define K64_GUI_STACK_PAGES   7ULL
+#define K64_GUI_STACK_TOP     (K64_GUI_STACK_BASE + K64_GUI_STACK_PAGES * 4096ULL)
+#define K64_GUI_TRAMP_VA      0x4002F000ULL
+#define K64_GUI_ARG_VA        0x40025000ULL
+#define K64_GUI_DATA_VA       0x40030000ULL
+#define K64_GUI_DATA_PAGES    32ULL
+#define K64_GUI_DATA_END      (K64_GUI_DATA_VA + K64_GUI_DATA_PAGES * 4096ULL)
+#define K64_GUI_BRK_START     0x40100000ULL
+#define K64_GUI_BRK_MAX       0x41000000ULL
+#define K64_GUI_MMAP_START    0x41000000ULL
+#define K64_GUI_MMAP_END      0x42000000ULL
+#define K64_GUI_SHARED_BASE   0x42000000ULL
+#define K64_GUI_SHARED_END    K64_USER_VA_END
+#define K64_DISPLAY_VA        K64_GUI_SHARED_BASE
+#define K64_SHM_VA_BASE       0x44000000ULL
+/* M1D: girdi olaylari + kuyruk */
+#define K64_INPUT_KEY_PRESS     1u
+#define K64_INPUT_KEY_RELEASE   2u
+#define K64_INPUT_POINTER_MOVE  3u
+#define K64_INPUT_POINTER_BTN   4u
+#define K64_INPUT_WHEEL         5u
+/* AP LAPIC timer hedef tick hizi (donanimdan bagimsiz, kalibre edilir) */
+#define K64_AP_TIMER_HZ         250u
+/* Klavye modifier bitleri (key olayinin x alani) */
+#define K64_MOD_SHIFT  1
+#define K64_MOD_CTRL   2
+#define K64_MOD_ALT    4
+#define K64_MOD_CAPS   8
+#define K64_MOD_SUPER  16
+#define K64_MOD_ALTGR  32
+void input64_set_layout(int tr);
+/* Genisletilmis tus kodlari (ASCII olmayan ozel tuslar) */
+#define K64_KEY_LEFT   0x100u
+#define K64_KEY_RIGHT  0x101u
+#define K64_KEY_UP     0x102u
+#define K64_KEY_DOWN   0x103u
+#define K64_KEY_HOME   0x104u
+#define K64_KEY_END    0x105u
+#define K64_KEY_PGUP   0x106u
+#define K64_KEY_PGDN   0x107u
+#define K64_KEY_DELETE 0x108u
+struct k64_input_event {
+    u32 type;
+    u32 code;
+    int x;
+    int y;
+};
+int input64_init(void);
+int input64_push(u32 type, u32 code, int x, int y);
+int input64_pop(struct k64_input_event *out);
+void input64_clear_queue(void);
+void input64_keyboard_scancode(u8 sc);
+void input64_mouse_byte(u8 b);
+void input64_hid_report(const u8 *keys, int count, u8 mods);
+void input64_hid_mouse_report(u8 buttons, int dx, int dy);
+int input64_mouse_present(void);
+int input64_keyboard_present(void);
+/* M1E: IPC mesaj kanali (64B zarf; source alani offset 56) */
+#define K64_IPC_SERVER_ID     1
+#define K64_IPC_MSG_SIZE      64u
+#define K64_IPC_SOURCE_OFF    56u
+#define K64_IPC_MAX_CONNS     8
+int ipcchan_init(void);
+int ipcchan_listen(u32 owner_pid);
+int ipcchan_connect(u32 caller_pid);
+int ipcchan_send(u32 caller_pid, int id, const u8 *msg64);
+int ipcchan_recv(u32 caller_pid, int id, u8 *out64);
+int ipcchan_close(u32 caller_pid, int id);
+void ipcchan_task_exit(u32 pid);
+/* M1B: ekran arka tamponu + display syscall API */
+int gfx64_init(u32 w, u32 h, u32 pitch);
+int gfx64_active(void);
+void gfx64_info(u32 *w, u32 *h, u32 *pitch, u32 *bpp);
+u64 gfx64_page_count(void);
+u64 gfx64_page_phys(u64 idx);
+int gfx64_flush_to(void *fb, u32 fb_pitch, u32 x, u32 y, u32 w, u32 h);
+u32 gfx64_read_pixel(u32 x, u32 y);
+u64 gfx64_flush_count(void);
+/* M1C: paylasimli yuzey nesneleri (shm64) */
+int shm64_create(u32 w, u32 h, u32 flags, u32 owner_pid, u32 uid);
+int shm64_info(int id, u32 *w, u32 *h, u32 *stride, u32 *size,
+               u32 *map_count, u32 *uid, u32 *owner_pid, int *destroyed);
+int shm64_add_map(int id, u32 uid);
+int shm64_release_map(int id);
+int shm64_destroy(int id, u32 caller_pid, u32 caller_uid);
+u64 shm64_page_count(int id);
+u64 shm64_page_phys(int id, u64 idx);
+u32 shm64_map_count(int id);
+/* GUI blob formati: 32B baslik + code_size + data_size (bss sifirlanir) */
+#define K64_GUI_BLOB_MAGIC    0x4734364Bu /* "K64G" (little-endian) */
+#define K64_GUI_BLOB_VERSION  1u
+struct k64_gui_blob_hdr {
+    u32 magic;
+    u32 version;
+    u32 code_size;
+    u32 data_size;
+    u32 bss_size;
+    u32 reserved;
+    u64 entry;
+};
+
 /* 2MB cap, 512MB VRAM + 2GB RAM hedefi icin yeterli identity map */
 void paging64_init(u64 *pml4);
 void paging64_map_2mb(u64 *pml4, u64 virt, u64 phys, u64 flags);
+void paging64_map_user_page(u64 virt, u64 phys, u64 flags);
+void paging64_map_mmio(u64 phys, u64 size);
+void paging64_enable_wc(void);
+void paging64_map_mmio_wc(u64 phys, u64 size);
+u64 paging64_pml4_phys(void);
+u64 paging64_unmap_user_page(u64 virt);
+/* 31AI: per-task CR3 (PML4/PDPT/PD/PT) adres alani izolasyonu */
+u64 paging64_create_cr3(void);
+int paging64_map_user_page_cr3(u64 cr3, u64 virt, u64 phys, u64 flags);
+int paging64_cr3_maps(u64 cr3, u64 virt);
+u64 paging64_virt_to_phys_cr3(u64 cr3, u64 virt);
+u64 paging64_pte_cr3(u64 cr3, u64 virt);
+u64 paging64_unmap_user_page_cr3(u64 cr3, u64 virt);
+void paging64_free_cr3(u64 cr3);
+int k64_spawn_gui_task(const u8 *blob, u64 blob_size, int cpu_slot, int pid,
+                       u64 *out_pid);
+int k64_spawn_gui_task_elf(const u8 *elf, u64 elf_size, int cpu_slot, int pid,
+                           u64 *out_pid);
+/* Kimlik eşlemeli 4-seviye sayfa tablosu kur (statik tablolar, 2MB huge
+ * pages): [0, mem_bytes) cap 1GB, veri sayfaları NX; çekirdek [kstart,kend)
+ * çalıştırılabilir; LAPIC MMIO (0xFEE00000) PCD/PWT ile eşlenir.
+ * Dönen: PML4 fiziksel adresi (statik tablo). */
+u64 *paging64_setup_identity(u64 mem_bytes, u64 kstart, u64 kend);
 int paging64_is_longmode(void);
 
 /* --- 31D: longmode activation --- */
 void longmode_enable_paging(u64 pml4_phys);
+void longmode_enable_nxe(void); /* EFER.NXE (bit 11) */
 u64 longmode_get_cr0(void);
 u64 longmode_get_cr4(void);
 u64 longmode_get_efer(void);
@@ -35,11 +168,17 @@ void kernel64_main(void *mbi);
 
 /* --- 31F: idt64 + syscall --- */
 void idt64_init(void);
-void syscall64_init(void); /* MSR STAR/LSTAR/SFMASK */
+void idt64_reload(void);
+void syscall64_init(void); /* MSR STAR/LSTAR/SFMASK + EFER.SCE */
+int syscall64_selftest(void); /* MSR'ları geri okuyup doğrular: 0 ok */
+u64 k64_enter_user(u64 entry, u64 user_rsp);
+u64 k64_syscall_handler(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4);
+extern volatile u64 k64_syscall_exit;
 
 /* --- 31G: gdt64 + tss --- */
 void gdt64_load(void);
 void tss64_init(void);
+void tss64_set_rsp0(u64 rsp0);
 
 /* --- 31H: apic64 --- */
 int apic64_init(void);

@@ -51,10 +51,13 @@ static void udelay_us(uint32_t us) {
 }
 
 /* LAPIC MMIO bölgesini sayfa tablosuna map et (0xFEE00000, 4KB, uncacheable) */
+static volatile int lapic_mmio_ready = 0;
+
 static void lapic_map_mmio(void) {
     for (uint32_t a = 0xFEE00000; a < 0xFEE01000; a += 0x1000) {
         paging_map(a, a, PAGE_PRESENT | PAGE_RW | PAGE_PCD | PAGE_PWT);
     }
+    lapic_mmio_ready = 1;
 }
 
 uint32_t lapic_read(uint32_t reg);
@@ -79,6 +82,10 @@ uint32_t lapic_read(uint32_t reg) {
         __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(x2apic_msr_of(reg)));
         return lo;
     }
+    /* Erken boot (apic_init'ten önce): LAPIC MMIO henüz map'li değil;
+     * okumak #PF üretir (page_fault_handler da cpu_id_get çağırır -> özyineleme).
+     * Bu evrede BSP varsayımı yeterli: 0 dön. */
+    if (!lapic_mmio_ready) return 0;
     return lapic[reg >> 2];
 }
 
@@ -136,6 +143,7 @@ void lapic_write(uint32_t reg, uint32_t val) {
         __asm__ volatile("wrmsr" : : "a"(val), "d"(0), "c"(x2apic_msr_of(reg)));
         return;
     }
+    if (!lapic_mmio_ready) return; /* erken boot: MMIO map'li değil */
     lapic[reg >> 2] = val;
 }
 
@@ -268,7 +276,7 @@ void ap_main(void);
 /* Tek bir AP'ye INIT-SIPI-SIPI gönder, bilgi bloğunu doldur */
 static void wake_one_ap(uint32_t apic_id) {
     uint32_t bsp_id = apic_get_raw_id();
-    uint32_t cr3 = (uint32_t)&page_directory;
+    uint32_t cr3 = paging_kernel_cr3();
 
     struct smp_info_block* info = (struct smp_info_block*)SMP_INFO_ADDR;
     memset(info, 0, sizeof(*info));

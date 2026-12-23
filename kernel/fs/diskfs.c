@@ -16,6 +16,8 @@ struct dfs_super {
     uint32_t bmap_start;    /* LBA */
     uint32_t bmap_sectors;
     uint32_t data_start;    /* LBA */
+    uint32_t acl_lba;       /* 1.4b: ACL zinciri baş sektörü (0=yok) */
+    uint32_t xattr_lba; /* 1.4c: xattr zinciri */
 } __attribute__((packed));
 
 /* 17B: inode 224B (48 direkt blok, 24KB/dosya). Sektör sınırını aşabilir,
@@ -210,6 +212,8 @@ int diskfs_format_at(uint32_t base, uint32_t total) {
     sb.inode_start = sb.bmap_start + sb.bmap_sectors;
     uint32_t itab_sectors = (sb.inode_count * sizeof(struct dfs_inode) + 511) / 512;
     sb.data_start = sb.inode_start + itab_sectors;
+    sb.acl_lba = 0;
+    sb.xattr_lba = 0;
 
     memset(s, 0, sizeof(s));
     memcpy(s, &sb, sizeof(sb));
@@ -465,6 +469,395 @@ void df_stats(struct dfs_stats* out) {
         ? (sb.total_sectors - sb.data_start - out->used_blocks) : 0;
 }
 
+/* 1.4b: kalici ACL zinciri (superblock.acl_lba -> 512B sektor zinciri).
+ * Her sektor: 16B baslik + 4 x 92B kayit (path[24], count, pad[3], 8x8B entry).
+ * Entry diskte 8B: tag(u8), perm(u8), pad(u16), id(u32). */
+#define DFS_ACL_MAGIC 0x314C4341u /* "ACL1" */
+#define DFS_ACL_PER_SEC 4
+struct dfs_acl_disk_entry {
+    uint8_t tag, perm;
+    uint16_t pad;
+    uint32_t id;
+} __attribute__((packed));
+struct dfs_acl_disk_rec {
+    char path[24];
+    uint8_t count;
+    uint8_t pad[3];
+    struct dfs_acl_disk_entry e[VFS_ACL_MAX];
+} __attribute__((packed));
+struct dfs_acl_disk_sec {
+    uint32_t magic;
+    uint32_t next;
+    uint32_t used;
+    uint32_t reserved;
+    struct dfs_acl_disk_rec rec[DFS_ACL_PER_SEC];
+} __attribute__((packed));
+
+static int journal_start(uint32_t op, uint32_t lba_start, uint32_t lba_count, int inode_idx);
+static int journal_commit(void);
+
+static int dfs_acl_tag_ok(uint32_t tag) {
+    return tag == VFS_ACL_USER_OBJ || tag == VFS_ACL_USER ||
+           tag == VFS_ACL_GROUP_OBJ || tag == VFS_ACL_GROUP ||
+           tag == VFS_ACL_MASK || tag == VFS_ACL_OTHER;
+}
+static int dfs_acl_validate(const struct vfs_acl_entry* e, int count) {
+    if (count < 0 || count > VFS_ACL_MAX || (count > 0 && !e)) return -1;
+    if (count == 0) return 0;
+    int uo = 0, go = 0, ot = 0, mk = 0, named = 0;
+    for (int i = 0; i < count; i++) {
+        if (!dfs_acl_tag_ok(e[i].tag) || (e[i].perm & ~7u)) return -1;
+        if (e[i].tag == VFS_ACL_USER_OBJ) { if (uo++) return -1; }
+        else if (e[i].tag == VFS_ACL_GROUP_OBJ) { if (go++) return -1; }
+        else if (e[i].tag == VFS_ACL_OTHER) { if (ot++) return -1; }
+        else if (e[i].tag == VFS_ACL_MASK) { if (mk++) return -1; }
+        else {
+            named = 1;
+            for (int j = 0; j < i; j++)
+                if (e[j].tag == e[i].tag && e[j].id == e[i].id) return -1;
+        }
+    }
+    if (!uo || !go || !ot) return -1;
+    if (named && !mk) return -1;
+    return 0;
+}
+static int dfs_write_super(void) {
+    static uint8_t s[512];
+    memset(s, 0, sizeof(s));
+    memcpy(s, &sb, sizeof(sb));
+    return dwrite(0, s);
+}
+static int dfs_acl_scan(const char* path, uint32_t* out_lba, int* out_slot, int* found) {
+    *found = 0;
+    if (!sb.acl_lba) return 1; /* zincir yok: yeni sektor gerekli */
+    uint32_t lba = sb.acl_lba;
+    uint32_t guard = sb.total_sectors + 1;
+    int have_free = 0, free_slot = -1;
+    uint32_t free_lba = 0;
+    static uint8_t s[512];
+    while (lba) {
+        if (--guard == 0) return -1;
+        if (lba < sb.data_start || lba >= sb.total_sectors) return -1;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+        if (sec->magic != DFS_ACL_MAGIC) return -1;
+        for (int i = 0; i < DFS_ACL_PER_SEC; i++) {
+            struct dfs_acl_disk_rec* r = &sec->rec[i];
+            if (r->count > 0 && r->count <= VFS_ACL_MAX &&
+                strncmp(r->path, path, 24) == 0) {
+                *out_lba = lba; *out_slot = i; *found = 1;
+                return 0;
+            }
+            if (r->count == 0 && !have_free) {
+                have_free = 1; free_lba = lba; free_slot = i;
+            }
+        }
+        lba = sec->next;
+    }
+    if (have_free) { *out_lba = free_lba; *out_slot = free_slot; return 0; }
+    return 1; /* zincir dolu, yeni sektor */
+}
+static void dfs_acl_fill_rec(struct dfs_acl_disk_rec* r, const char* path,
+                             const struct vfs_acl_entry* e, int count) {
+    memset(r, 0, sizeof(*r));
+    int n = 0;
+    while (path[n] && n < 23) { r->path[n] = path[n]; n++; }
+    r->path[n] = 0;
+    r->count = (uint8_t)count;
+    for (int i = 0; i < count && i < VFS_ACL_MAX; i++) {
+        r->e[i].tag = (uint8_t)e[i].tag;
+        r->e[i].perm = (uint8_t)(e[i].perm & 7u);
+        r->e[i].id = e[i].id;
+    }
+}
+int df_acl_set(const char* path, const struct vfs_acl_entry* entries, int count) {
+    if (!mounted || !path || !df_valid_path(path)) return -1;
+    if (dfs_acl_validate(entries, count) != 0) return -1;
+    static uint8_t s[512];
+    uint32_t lba = 0; int slot = 0, found = 0;
+    int sr = dfs_acl_scan(path, &lba, &slot, &found);
+    if (sr < 0) return -1;
+    if (count == 0) {
+        if (!found) return 0;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+        if (sec->magic != DFS_ACL_MAGIC) return -1;
+        memset(&sec->rec[slot], 0, sizeof(sec->rec[slot]));
+        if (journal_start(4, lba, 1, 0) != 0) return -1;
+        if (dwrite(lba, s) != 0) { (void)journal_commit(); return -1; }
+        return journal_commit();
+    }
+    if (sr == 1) {
+        int nl = balloc();
+        if (nl < 0) return -1;
+        memset(s, 0, sizeof(s));
+        struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+        sec->magic = DFS_ACL_MAGIC;
+        sec->next = sb.acl_lba;
+        sec->used = 1;
+        dfs_acl_fill_rec(&sec->rec[0], path, entries, count);
+        if (journal_start(4, (uint32_t)nl, 1, 0) != 0) {
+            bmap_set((uint32_t)nl, 0);
+            return -1;
+        }
+        if (dwrite((uint32_t)nl, s) != 0) {
+            bmap_set((uint32_t)nl, 0);
+            (void)journal_commit();
+            return -1;
+        }
+        sb.acl_lba = (uint32_t)nl;
+        if (dfs_write_super() != 0) { (void)journal_commit(); return -1; }
+        return journal_commit();
+    }
+    if (dread(lba, s) != 0) return -1;
+    struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+    if (sec->magic != DFS_ACL_MAGIC) return -1;
+    if (!found) memset(&sec->rec[slot], 0, sizeof(sec->rec[slot]));
+    dfs_acl_fill_rec(&sec->rec[slot], path, entries, count);
+    if (journal_start(4, lba, 1, 0) != 0) return -1;
+    if (dwrite(lba, s) != 0) { (void)journal_commit(); return -1; }
+    return journal_commit();
+}
+int df_acl_clear(const char* path) {
+    return df_acl_set(path, 0, 0);
+}
+int df_acl_get(const char* path, struct vfs_acl_entry* out, int max) {
+    if (!mounted || !path || !df_valid_path(path) || max < 0) return -1;
+    uint32_t lba = 0; int slot = 0, found = 0;
+    int sr = dfs_acl_scan(path, &lba, &slot, &found);
+    if (sr < 0) return -1;
+    if (sr == 1 || !found) return 0;
+    static uint8_t s[512];
+    if (dread(lba, s) != 0) return -1;
+    struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+    if (sec->magic != DFS_ACL_MAGIC) return -1;
+    struct dfs_acl_disk_rec* r = &sec->rec[slot];
+    int cnt = (int)r->count;
+    if (cnt <= 0) return 0;
+    if (cnt > VFS_ACL_MAX) return -1;
+    if (!out || max == 0) return cnt;
+    if (max < cnt) return -1;
+    for (int i = 0; i < cnt; i++) {
+        out[i].tag = (uint32_t)r->e[i].tag;
+        out[i].id = r->e[i].id;
+        out[i].perm = (uint32_t)r->e[i].perm;
+    }
+    return cnt;
+}
+/* 1.4c: kalici xattr zinciri (superblock.xattr_lba -> 512B sektor zinciri).
+ * Her sektor: 16B baslik + 2 x 156B kayit (path[24], name[32], len, val[96]). */
+#define DFS_XATTR_MAGIC 0x31544158u /* "XAT1" */
+#define DFS_XATTR_PER_SEC 2
+#define DFS_XATTR_NAME_MAX 32
+#define DFS_XATTR_VAL_MAX 96
+struct dfs_xattr_disk_rec {
+    char path[24];
+    char name[32];
+    uint16_t len;
+    uint16_t pad;
+    uint8_t val[96];
+} __attribute__((packed));
+struct dfs_xattr_disk_sec {
+    uint32_t magic;
+    uint32_t next;
+    uint32_t used;
+    uint32_t reserved;
+    struct dfs_xattr_disk_rec rec[DFS_XATTR_PER_SEC];
+} __attribute__((packed));
+static int dfs_xattr_valid_name(const char* name) {
+    if (!name || !name[0]) return 0;
+    int n = 0; while (name[n]) { if (n >= DFS_XATTR_NAME_MAX - 1) return 0; n++; }
+    return 1;
+}
+static int dfs_xattr_scan(const char* path, const char* name,
+                          uint32_t* out_lba, int* out_slot, int* found) {
+    *found = 0;
+    if (!sb.xattr_lba) return 1;
+    uint32_t lba = sb.xattr_lba;
+    uint32_t guard = sb.total_sectors + 1;
+    int have_free = 0, free_slot = -1;
+    uint32_t free_lba = 0;
+    static uint8_t s[512];
+    while (lba) {
+        if (--guard == 0) return -1;
+        if (lba < sb.data_start || lba >= sb.total_sectors) return -1;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+        if (sec->magic != DFS_XATTR_MAGIC) return -1;
+        for (int i = 0; i < DFS_XATTR_PER_SEC; i++) {
+            struct dfs_xattr_disk_rec* r = &sec->rec[i];
+            if (r->len > 0 && r->len <= DFS_XATTR_VAL_MAX &&
+                strncmp(r->path, path, 24) == 0 &&
+                strncmp(r->name, name, DFS_XATTR_NAME_MAX) == 0) {
+                *out_lba = lba; *out_slot = i; *found = 1;
+                return 0;
+            }
+            if (r->len == 0 && !have_free) { have_free = 1; free_lba = lba; free_slot = i; }
+        }
+        lba = sec->next;
+    }
+    if (have_free) { *out_lba = free_lba; *out_slot = free_slot; return 0; }
+    return 1;
+}
+static void dfs_xattr_fill_rec(struct dfs_xattr_disk_rec* r, const char* path,
+                               const char* name, const void* val, uint32_t len) {
+    memset(r, 0, sizeof(*r));
+    int n = 0; while (path[n] && n < 23) { r->path[n] = path[n]; n++; }
+    n = 0; while (name[n] && n < DFS_XATTR_NAME_MAX - 1) { r->name[n] = name[n]; n++; }
+    r->len = (uint16_t)len;
+    const uint8_t* p = (const uint8_t*)val;
+    for (uint32_t i = 0; i < len && i < DFS_XATTR_VAL_MAX; i++) r->val[i] = p[i];
+}
+int df_xattr_set(const char* path, const char* name, const void* val, uint32_t len) {
+    if (!mounted || !path || !df_valid_path(path) || !dfs_xattr_valid_name(name)) return -1;
+    if (len > DFS_XATTR_VAL_MAX || (len > 0 && !val)) return -1;
+    if (len == 0) return df_xattr_remove(path, name);
+    static uint8_t s[512];
+    uint32_t lba = 0; int slot = 0, found = 0;
+    int sr = dfs_xattr_scan(path, name, &lba, &slot, &found);
+    if (sr < 0) return -1;
+    if (sr == 1) {
+        int nl = balloc();
+        if (nl < 0) return -1;
+        memset(s, 0, sizeof(s));
+        struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+        sec->magic = DFS_XATTR_MAGIC; sec->next = sb.xattr_lba; sec->used = 1;
+        dfs_xattr_fill_rec(&sec->rec[0], path, name, val, len);
+        if (journal_start(4, (uint32_t)nl, 1, 0) != 0) { bmap_set((uint32_t)nl, 0); return -1; }
+        if (dwrite((uint32_t)nl, s) != 0) { bmap_set((uint32_t)nl, 0); (void)journal_commit(); return -1; }
+        sb.xattr_lba = (uint32_t)nl;
+        if (dfs_write_super() != 0) { (void)journal_commit(); return -1; }
+        return journal_commit();
+    }
+    if (dread(lba, s) != 0) return -1;
+    struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+    if (sec->magic != DFS_XATTR_MAGIC) return -1;
+    if (!found) memset(&sec->rec[slot], 0, sizeof(sec->rec[slot]));
+    dfs_xattr_fill_rec(&sec->rec[slot], path, name, val, len);
+    if (journal_start(4, lba, 1, 0) != 0) return -1;
+    if (dwrite(lba, s) != 0) { (void)journal_commit(); return -1; }
+    return journal_commit();
+}
+int df_xattr_get(const char* path, const char* name, void* out, uint32_t* len) {
+    if (!mounted || !path || !df_valid_path(path) || !dfs_xattr_valid_name(name) || !len) return -1;
+    uint32_t lba = 0; int slot = 0, found = 0;
+    int sr = dfs_xattr_scan(path, name, &lba, &slot, &found);
+    if (sr != 0 || !found) return -1;
+    static uint8_t s[512];
+    if (dread(lba, s) != 0) return -1;
+    struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+    if (sec->magic != DFS_XATTR_MAGIC) return -1;
+    struct dfs_xattr_disk_rec* r = &sec->rec[slot];
+    if (r->len > DFS_XATTR_VAL_MAX) return -1;
+    if (out) {
+        if (*len < r->len) { *len = r->len; return -1; }
+        uint8_t* p = (uint8_t*)out;
+        for (uint32_t i = 0; i < r->len; i++) p[i] = r->val[i];
+    }
+    *len = r->len; return 0;
+}
+int df_xattr_list(const char* path, char* out, int max) {
+    if (!mounted || !path || !df_valid_path(path) || max < 0) return -1;
+    if (!sb.xattr_lba) return 0;
+    uint32_t lba = sb.xattr_lba, guard = sb.total_sectors + 1;
+    int pos = 0;
+    static uint8_t s[512];
+    while (lba) {
+        if (--guard == 0) return -1;
+        if (lba < sb.data_start || lba >= sb.total_sectors) return -1;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+        if (sec->magic != DFS_XATTR_MAGIC) return -1;
+        for (int i = 0; i < DFS_XATTR_PER_SEC; i++) {
+            struct dfs_xattr_disk_rec* r = &sec->rec[i];
+            if (r->len == 0 || r->len > DFS_XATTR_VAL_MAX) continue;
+            if (strncmp(r->path, path, 24) != 0) continue;
+            int n = 0; while (n < DFS_XATTR_NAME_MAX - 1 && r->name[n]) n++;
+            if (out) {
+                if (pos + n + 1 > max) return -1;
+                for (int k = 0; k < n; k++) out[pos++] = r->name[k];
+                out[pos++] = 0;
+            } else pos += n + 1;
+        }
+        lba = sec->next;
+    }
+    return pos;
+}
+int df_xattr_remove(const char* path, const char* name) {
+    if (!mounted || !path || !df_valid_path(path) || !dfs_xattr_valid_name(name)) return -1;
+    uint32_t lba = 0; int slot = 0, found = 0;
+    int sr = dfs_xattr_scan(path, name, &lba, &slot, &found);
+    if (sr < 0) return -1;
+    if (!found) return 0;
+    static uint8_t s[512];
+    if (dread(lba, s) != 0) return -1;
+    struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+    if (sec->magic != DFS_XATTR_MAGIC) return -1;
+    memset(&sec->rec[slot], 0, sizeof(sec->rec[slot]));
+    if (journal_start(4, lba, 1, 0) != 0) return -1;
+    if (dwrite(lba, s) != 0) { (void)journal_commit(); return -1; }
+    return journal_commit();
+}
+static int dfs_xattr_chain_count(void) {
+    if (!mounted || sb.xattr_lba == 0) return 0;
+    uint32_t lba = sb.xattr_lba, guard = sb.total_sectors + 1;
+    int n = 0;
+    static uint8_t s[512];
+    while (lba) {
+        if (--guard == 0) return -1;
+        if (lba < sb.data_start || lba >= sb.total_sectors) return -1;
+        if (!bmap_get(lba)) return -1;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_xattr_disk_sec* sec = (struct dfs_xattr_disk_sec*)s;
+        if (sec->magic != DFS_XATTR_MAGIC) return -1;
+        for (int i = 0; i < DFS_XATTR_PER_SEC; i++) {
+            struct dfs_xattr_disk_rec* r = &sec->rec[i];
+            if (r->len == 0) continue;
+            if (r->len > DFS_XATTR_VAL_MAX) return -1;
+            char p[24]; memcpy(p, r->path, 24); p[23] = 0;
+            if (!df_valid_path(p)) return -1;
+            if (!dfs_xattr_valid_name(r->name)) return -1;
+        }
+        lba = sec->next; n++;
+    }
+    return n;
+}
+
+static int dfs_acl_chain_count(void) {
+    if (!mounted || sb.acl_lba == 0) return 0;
+    uint32_t lba = sb.acl_lba;
+    uint32_t guard = sb.total_sectors + 1;
+    int n = 0;
+    static uint8_t s[512];
+    while (lba) {
+        if (--guard == 0) return -1;
+        if (lba < sb.data_start || lba >= sb.total_sectors) return -1;
+        if (!bmap_get(lba)) return -1;
+        if (dread(lba, s) != 0) return -1;
+        struct dfs_acl_disk_sec* sec = (struct dfs_acl_disk_sec*)s;
+        if (sec->magic != DFS_ACL_MAGIC) return -1;
+        for (int i = 0; i < DFS_ACL_PER_SEC; i++) {
+            struct dfs_acl_disk_rec* r = &sec->rec[i];
+            if (r->count == 0) continue;
+            if (r->count > VFS_ACL_MAX) return -1;
+            char p[24];
+            memcpy(p, r->path, 24);
+            p[23] = 0;
+            if (!df_valid_path(p)) return -1;
+            struct vfs_acl_entry tmp[VFS_ACL_MAX];
+            for (int k = 0; k < (int)r->count; k++) {
+                tmp[k].tag = (uint32_t)r->e[k].tag;
+                tmp[k].id = r->e[k].id;
+                tmp[k].perm = (uint32_t)r->e[k].perm;
+            }
+            if (dfs_acl_validate(tmp, (int)r->count) != 0) return -1;
+        }
+        lba = sec->next;
+        n++;
+    }
+    return n;
+}
+
 /* 17H: bitmap + inode tablosu tutarlılık denetimi */
 int df_check(void) {
     struct dfs_inode in;
@@ -494,6 +887,12 @@ int df_check(void) {
             refcount++;
         }
     }
+    int ac = dfs_acl_chain_count();
+    if (ac < 0) return -1;
+    refcount += (uint32_t)ac;
+    int xc = dfs_xattr_chain_count();
+    if (xc < 0) return -1;
+    refcount += (uint32_t)xc;
     uint32_t marked = 0;
     for (uint32_t s = sb.data_start; s < sb.total_sectors; s++)
         if (bmap_get(s)) marked++;
@@ -579,13 +978,30 @@ int diskfs_nvme_selftest(void) {
     return 0;
 }
 
-void diskfs_boot(void) {
-    if (diskfs_mount() == 0) {
+uint32_t diskfs_mounted_sectors(void) {
+    return mounted ? sb.total_sectors : 0;
+}
+
+/* 32J: diskfs boot - en fazla max_sec sektör kullanır. Mevcut bir diskfs
+ * imajı max_sec'ten büyükse (eski tam-disk formatı) yeniden formatlamak
+ * (veri kaybı) yerine imajı korur; bu durumda çağıran kuyruğu swap'a veremez
+ * (diskfs_mounted_sectors() > max_sec kontrolü). Yeni disk ise max_sec ile
+ * formatlanır, kuyruk FS'in dışında kalır. */
+void diskfs_boot_limited(uint32_t max_sec) {
+    uint32_t cap;
+    diskfs_use_nvme(0);
+    cap = dcapacity();
+    if (max_sec == 0 || max_sec > cap) max_sec = cap;
+
+    if (diskfs_mount_at(0, max_sec) == 0) {
         serial_puts("[13H] diskfs mounted (kalıcı veri korundu)\n");
+        vga_puts("[13H] diskfs mounted\n");
+    } else if (max_sec != cap && diskfs_mount_at(0, cap) == 0) {
+        serial_puts("[13H] diskfs mounted (tam disk - eski imaj korundu)\n");
         vga_puts("[13H] diskfs mounted\n");
     } else {
         serial_puts("[13H] sihir yok, formatlanıyor...\n");
-        if (diskfs_format() != 0) {
+        if (diskfs_format_at(0, max_sec) != 0) {
             serial_puts("[13H] format [FAIL]\n");
             vga_puts("[13H] format [FAIL]\n");
             return;
@@ -619,6 +1035,10 @@ void diskfs_boot(void) {
     diskfs_check_and_recover();
 }
 
+void diskfs_boot(void) {
+    diskfs_boot_limited(0); /* sınır yok: dcapacity() */
+}
+
 /* 27F: Temel journal + fsck kurtarma */
 
 /* Journal başlığı (512B sektör, LBA = sb.total_sectors - 1 gibi sabit değil;
@@ -648,7 +1068,7 @@ static uint32_t journal_checksum(const struct dfs_journal_hdr* j) {
 }
 
 /* Journal yaz (işlem öncesi): 0=ok, -1=hata */
-static int __attribute__((unused)) journal_start(uint32_t op, uint32_t lba_start, uint32_t lba_count, int inode_idx) {
+static int journal_start(uint32_t op, uint32_t lba_start, uint32_t lba_count, int inode_idx) {
     static uint8_t s[512];
     struct dfs_journal_hdr j;
     memset(&j, 0, sizeof(j));
@@ -710,6 +1130,14 @@ int diskfs_recover(void) {
         return -1;
     }
     return r;
+}
+
+/* Temiz kapanış: açık journal işlemini temizle. Veri/sektör yazımları
+ * senkron olduğundan diskte zaten kalıcıdır; burada yarım kalan journal
+ * kaydını sıfırlarız ki sonraki açılışta yanlış kurtarma yapılmasın. */
+void diskfs_sync(void) {
+    if (!mounted) return;
+    journal_commit();
 }
 
 /* 27F: blk üzerinden fsck çağrısı (blk_fsck wrapper) */

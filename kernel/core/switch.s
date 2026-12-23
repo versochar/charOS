@@ -48,45 +48,21 @@ jump_to_user_mode:
     mov 4(%esp), %edx    /* entry (user eip) */
     mov 8(%esp), %ecx    /* stack (user esp) */
 
-    mov $0x23, %ax       /* user data segment */
-    mov %ax, %ds
-    mov %ax, %es
-    mov %ax, %fs
-    mov %ax, %gs
-
-    mov %ecx, %esp       /* user stack'a geç (iret frame burada) */
+    /* 3C/SMAP: iret çerçevesi KERNEL yığınında kurulur; kullanıcı yığınına
+     * CPL0'dan dokunulmaz (SMAP ihlali olmaz). */
     pushl $0x23          /* user ss  */
     pushl %ecx           /* user esp */
     pushl $0x202         /* eflags: IF=1 */
     pushl $0x1B          /* user cs  */
     pushl %edx           /* user eip */
-    iret
-.size jump_to_user_mode, .-jump_to_user_mode
 
-.global fork_enter_user
-.type fork_enter_user, @function
-/* 12B: Eski tekil - uyum için (artık kullanılmıyor) */
-fork_enter_user:
-    pushl %ebp
-    movl %esp, %ebp
-    movl 8(%ebp), %eax
-    movl 12(%ebp), %ecx
-    movl 16(%ebp), %edx
-    movl 20(%ebp), %esi
-    movl 24(%ebp), %edi
-    mov $0x23, %ax
+    mov $0x23, %ax       /* user data segment */
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %fs
     mov %ax, %gs
-    pushl %edi
-    pushl %ecx
-    pushl %edx
-    pushl %esi
-    pushl %eax
-    xorl %eax, %eax
     iret
-.size fork_enter_user, .-fork_enter_user
+.size jump_to_user_mode, .-jump_to_user_mode
 
 .global fork_enter_user_full
 .type fork_enter_user_full, @function
@@ -99,29 +75,25 @@ fork_enter_user:
 fork_enter_user_full:
     pushl %ebp
     movl %esp, %ebp
-    movl 8(%ebp), %eax    /* eip */
-    movl 12(%ebp), %ecx   /* user esp */
-    movl 16(%ebp), %edx   /* eflags */
-    movl 20(%ebp), %esi   /* cs */
-    movl 24(%ebp), %edi   /* ss */
-    mov $0x23, %ax
+    /* argümanlar (32-bit cdecl):
+     * 8=eip, 12=esp, 16=eflags, 20=cs, 24=ss,
+     * 28=edi, 32=esi, 36=ebp, 40=ebx, 44=edx, 48=ecx */
+    pushl 24(%ebp)       /* ss */
+    pushl 12(%ebp)       /* user esp */
+    pushl 16(%ebp)       /* eflags */
+    pushl 20(%ebp)       /* cs */
+    pushl 8(%ebp)        /* eip */
+    movl $0x23, %eax
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %fs
     mov %ax, %gs
-    /* iret frame: ss, esp, eflags, cs, eip */
-    pushl %edi            /* ss */
-    pushl %ecx            /* esp */
-    pushl %edx            /* eflags */
-    pushl %esi            /* cs */
-    pushl %eax            /* eip */
-    /* general regs */
     movl 28(%ebp), %edi
     movl 32(%ebp), %esi
     movl 40(%ebp), %ebx
     movl 44(%ebp), %edx
     movl 48(%ebp), %ecx
-    movl 36(%ebp), %ebp   /* user ebp - en son (frame'i ezdikten sonra) */
+    movl 36(%ebp), %ebp
     xorl %eax, %eax       /* fork() == 0 */
     iret
 .size fork_enter_user_full, .-fork_enter_user_full
@@ -156,6 +128,10 @@ fork_jump_to_user:
     mov %ax, %fs
     mov %ax, %gs
     pop %eax
+    cmpl $0, cpu_sec_smap_on
+    je 2f
+    stac
+2:
     mov 88(%eax), %ecx
     mov 92(%eax), %edx
     mov %ecx, %esp

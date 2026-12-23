@@ -2,6 +2,15 @@
 #include "arch/x86_64/longmode.h"
 #include <string.h>
 
+// strchr not available in freestanding, implement locally
+static const char* kstrchr(const char* s, int c) {
+    while (*s) {
+        if (*s == (char)c) return s;
+        s++;
+    }
+    return 0;
+}
+
 #define FP_MAX 32
 #define FP_RUNTIMES 16
 
@@ -31,7 +40,7 @@ int flatpak64_parse_ref(const char *s, struct flatpak64_ref *out) {
     p = s;
     while (*p && n < 4) {
         seg[n++] = p;
-        p = strchr(p, '/');
+        p = kstrchr(p, '/');
         if (!p) break;
         p++;
     }

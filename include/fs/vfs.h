@@ -8,6 +8,7 @@
 /* chFS - Char File System (basit ramfs/VFS) */
 
 #define FS_MAX_PATH 256
+#define FS_NAME_MAX 255          /* convention: path length limit incl. NUL */
 #define FS_MAX_FILES 64
 #define FS_MAX_BLOCKS 256
 #define FS_BLOCK_SIZE 512
@@ -29,9 +30,10 @@
 #define PERM_W  2  // write (010)
 #define PERM_X  1  // execute (001)
 
-/* Dizin girişi (directory entry) */
+/* Dizin girişi (directory entry) - name 64: 512B blokta 7 giriş sığar */
+#define FS_DIRENT_NAME_LEN 64
 struct dirent {
-    char name[24];
+    char name[FS_DIRENT_NAME_LEN];
     int inode_id;
 };
 
@@ -46,8 +48,9 @@ struct inode {
     int uid;                // 14E: sahip kullanıcı
     int gid;                // 14E: sahip grup
     int mode;               // 14E: unix tarzı mod (örn 0644)
-    char name[32];          // dosya adı
+    char name[FS_MAX_PATH]; // tam yol adı (255+NUL)
     int ref_count;          // açık fd sayısı
+    int deleted;            // unlink edildi ama hâlâ açık: son close'da serbest
 };
 
 /* Süper blok (dosya sistemi genel bilgisi) */

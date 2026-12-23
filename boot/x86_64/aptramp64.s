@@ -35,7 +35,7 @@ getip:
     /* LME ac */
     movl $0xC0000080, %ecx
     rdmsr
-    orl $0x100, %eax
+    orl $0x900, %eax          /* LME + NXE */
     wrmsr
     /* PG+PE ac */
     movl %cr0, %eax
@@ -53,10 +53,10 @@ getip:
 
 .code64
 ap64:
-    xorl %eax, %eax
-    movl %eax, %ds
-    movl %eax, %es
-    movl %eax, %ss
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
     movq ap_slot_entry(%rip), %rax
     jmp *%rax                 /* 64-bit AP girisi (donus yok) */
 

@@ -12,11 +12,13 @@
 #define SYS_WRITE 1
 #define SYS_MMAP 90
 #define SYS_MUNMAP 91
+#define SYS_MPROTECT 191
 #define SYS_TLS_SET 148
 #define SYS_TLS_GET 149
 #define O_RDONLY 1
 #define PROT_READ 1
 #define PROT_WRITE 2
+#define PROT_EXEC 4
 #define MAP_PRIVATE 0x02
 #define MAP_ANONYMOUS 0x20
 
@@ -38,6 +40,10 @@ static int dl_strcmp(const char* a, const char* b) {
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
+static int dl_mprotect(void* addr, unsigned len, int prot) {
+    return (int)dl_sys(SYS_MPROTECT, (unsigned)addr, len, (unsigned)prot);
+}
+
 static void* dl_memcpy(void* d, const void* s, unsigned n) {
     char* dd = (char*)d;
     const char* ss = (const char*)s;
@@ -54,6 +60,8 @@ static void dl_memset(void* d, int c, unsigned n) {
 #define ET_DYN 3
 #define PT_LOAD 1
 #define PT_DYNAMIC 2
+#define PF_X 1
+#define PF_W 2
 #define PT_TLS 7
 #define DT_NULL 0
 #define DT_NEEDED 1
@@ -882,6 +890,25 @@ void* dl_open_mode(const char* path, int mode) {
                 *loc = ta;
                 h->lazy_use += 10;
             }
+            /* 3E: lazy trampolinleri yazıldı; RX yap (W^X) */
+            if (dl_mprotect((void*)lm, 4096, PROT_READ | PROT_EXEC) != 0)
+                goto fail_lazy;
+        }
+
+        /* 3E: PT_LOAD segmentlerine W^X izinlerini uygula:
+         * kod sayfaları R+X, veri sayfaları R+W (N4: ayrık sayfalar). */
+        for (unsigned pi = 0; pi < h->phnum; pi++) {
+            struct phdr* ph = &h->phdrs[pi];
+            if (ph->type != PT_LOAD || !ph->memsz) continue;
+            unsigned s = (map + (ph->vaddr - lo)) & ~0xFFFu;
+            unsigned e = (map + (ph->vaddr - lo) + ph->memsz + 0xFFFu) & ~0xFFFu;
+            if (e > map + (hi - lo)) e = map + (hi - lo);
+            int p = PROT_READ;
+            if (ph->flags & PF_X) p |= PROT_EXEC;
+            if (ph->flags & PF_W) p |= PROT_WRITE;
+            if ((p & PROT_WRITE) && (p & PROT_EXEC)) p &= ~PROT_WRITE;
+            if (e > s && dl_mprotect((void*)s, e - s, p) != 0)
+                goto fail_rel;
         }
 
         /* 15G: init dizilerini reloc sonrası çalıştır */

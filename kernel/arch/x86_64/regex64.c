@@ -143,3 +143,23 @@ int regex64_search(int re, const char *s, int *start_out) {
     }
     return -2;
 }
+
+/* ALT-DIZGI araligi: baslangic + en kisa bitis (POSIX regexec sarmalayicisi) */
+int regex64_search_span(int re, const char *s, int *start_out, int *end_out) {
+    int len = 0, st, en, pi;
+    if (re < 0 || re >= REGEX64_MAX || !regex64_used[re] || !s)
+        return -1;
+    while (s[len]) len++;
+    pi = (regex64_pat[re][0] == '^') ? 1 : 0;
+    for (st = 0; st <= len; st++) {
+        if (pi && st > 0) break;
+        for (en = st; en <= len; en++) {
+            if (regex_full(regex64_pat[re], pi, s, st, en, 0)) {
+                if (start_out) *start_out = st;
+                if (end_out) *end_out = en;
+                return 0;
+            }
+        }
+    }
+    return -2;
+}

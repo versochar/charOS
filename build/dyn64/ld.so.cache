@@ -1,0 +1,14 @@
+libhttps64.so /boot/apps/libhttps64.so
+libflat64.so /boot/apps/libflat64.so
+libutil64.so /boot/apps/libutil64.so
+libc.so /boot/apps/libc.so
+libdl.so /boot/apps/libdl.so
+libextra.so /boot/apps/libextra.so
+libtls64.so /boot/apps/libtls64.so
+libm.so /boot/apps/libm.so
+libcopy64.so /boot/apps/libcopy64.so
+liblazy64.so /boot/apps/liblazy64.so
+libenv64.so /boot/apps/libenv64.so
+libver64.so /boot/apps/libver64.so
+libpthread.so /boot/apps/libpthread.so
+librt.so /boot/apps/librt.so

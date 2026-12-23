@@ -1,0 +1,52 @@
+[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;056;240t[2J[001;001H[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;042;160t[2J[001;001HBdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+charOS 64-bit UEFI loader (PIE+KASLR)
+kernel64.elf ok=255920B
+gui.mode bayragi=1 (etkilesimli)
+KASLR base=0x000000000d400000
+relocs=35
+kernel64 yerlesti 0x000000000d400000..0x000000000d550000 entry=0x000000000d400000
+SMP MADT lapic_count=2
+charOS64 UEFI loader + kernel64
+KASLR=0x000000000d400000
+GOP fb=0x0000000080000000 1280x800 pitch=5120
+ExitBootServices + long mode'a gecis...
+
+K[64] charOS-64 kernel: UEFI -> long mode boot
+[K64] long mode (EFER.LMA+LME) [PASS]
+[K64] KASLR load base=0x000000000D400000 reloc=ok [PASS]
+[K64] bootinfo magic OK; mmap entries=25
+[K64] kernel image=0x000000000D400000..0x000000000D54FD08 size=1343 KB
+[K64] pmm64 total=119793 free=119635
+[K64] pmm64 alloc/free/pattern [PASS]
+[K64] paging64 identity map (2MB pages) + NX [PASS]
+[K64] mapped RAM limit=0x0000000020000000
+[K64] paging64 multi-PT user map [PASS]
+[K64] GUI blob spawn/multi-page CR3 [PASS]
+[K64] hw validation build 32AV
+[K64] GOP framebuffer console ready 1280x800 base=0x0000000080000000
+[K64] gfx64 backbuffer 1280x800 pages=1000 [PASS]
+[K64] gdt64/tss64 (ltr=0x18) [PASS]
+[K64] #BP caught by IDT64 handler, resuming
+[K64] idt64 exception (#BP) round-trip [PASS]
+[K64] syscall64 MSRs (STAR/LSTAR/SFMASK/SCE) [PASS]
+[K64] syscall table 99/99 [PASS]
+[K64] timer PIC-PIT IRQ0 100Hz [PASS]
+[K64] input64 init ps2 mouse=1 keyboard=1
+[K64] SMP MADT cpu_ids=2 AP online=1 jobs=2 [PASS]
+[K64] SMP per-CPU GDT/TSS+AP jobs [PASS]
+[K64] SMP AP LAPIC timer ticks [PASS] bus=999MHz target=250Hz
+[K64] SMP AP preemptive ctx switch [PASS]
+[K64] GUI interactive USB HID ready proto=2 vid=0x0000000000000627 pid=0x0000000000000001
+[K64] GUI interactive ready (PS/2 girdi; Alt+T/O/M/Q/Tab, Alt+1-4, Alt+HJKL/Shift+HJKL)
+[WL64] compositor ready
+[WL64] demo client up
+[WL64] demo client up
+[WL64] comp window mapped
+[WL64] comp window mapped
+[WL64] comp spawn ok
+[WL64] term client up
+[WL64] comp window mapped
+[WL64] comp spawn ok
+[WL64] demo client up
+[WL64] comp window mapped

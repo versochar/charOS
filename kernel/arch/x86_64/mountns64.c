@@ -53,15 +53,43 @@ int mountns64_unmount(const char *path) {
     return -1;
 }
 
-int mountns64_resolve(const char *path, char *inner, int max) {
+static int slen(const char *s) {
+    int n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+/* path, mnt önekiyle eşleşiyor mu? Tam eşleşme ya da '/' sınırında olmalı
+ * (böylece "/mnt/usbX" yanlışlıkla "/mnt/usb" altında sayılmaz). */
+static int prefix_match(const char *path, const char *mnt, int mlen) {
     int i;
-    if (!path || !inner) return -1;
+    for (i = 0; i < mlen; i++)
+        if (path[i] != mnt[i]) return 0;
+    return path[mlen] == 0 || path[mlen] == '/';
+}
+
+int mountns64_resolve(const char *path, char *inner, int max) {
+    int i, best = -1, bestlen = 0;
+    if (!path || !inner || max <= 0) return -1;
+    if (path[0] != '/') return -1; /* göreli yol reddedilir */
+    /* en uzun eşleşen mount noktasını bul */
     for (i = 0; i < MN_MAX; i++) {
-        if (mn_tab[i].used) {
-            /* basit: path'i kopyala */
-            mstr_copy(inner, path, max);
-            return 0;
-        }
+        int l;
+        if (!mn_tab[i].used) continue;
+        l = slen(mn_tab[i].path);
+        if (l <= bestlen) continue;
+        if (prefix_match(path, mn_tab[i].path, l)) { best = i; bestlen = l; }
     }
-    return -1;
+    if (best < 0) return -1;
+    /* kök mount ise tam yolu koru; aksi halde mount sonrası kalanı ver */
+    if (bestlen == 1 && mn_tab[best].path[0] == '/') {
+        mstr_copy(inner, path, max);
+        return 0;
+    }
+    if (path[bestlen] == 0) {
+        mstr_copy(inner, "/", max);
+        return 0;
+    }
+    mstr_copy(inner, path + bestlen, max);
+    return 0;
 }

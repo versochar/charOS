@@ -1,0 +1,92 @@
+[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;056;240t[2J[001;001H[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;042;160t[2J[001;001HBdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+charOS 64-bit UEFI loader (PIE+KASLR)
+kernel64.elf ok=585720B
+KASLR base=0x000000000ee00000
+relocs=117
+kernel64 yerlesti 0x000000000ee00000..0x000000000f3e8000 entry=0x000000000ee00000
+SMP MADT lapic_count=2
+GOP 1920x1080 modu secildi
+charOS64 UEFI loader + kernel64
+KASLR=0x000000000ee00000
+GOP fb=0x0000000080000000 1920x1080 pitch=7680
+ExitBootServices + long mode'a gecis...
+
+K[64] charOS-64 kernel: UEFI -> long mode boot
+[K64] long mode (EFER.LMA+LME) [PASS]
+[K64] KASLR load base=0x000000000EE00000 reloc=ok [PASS]
+[K64] bootinfo magic OK; mmap entries=27
+[K64] kernel image=0x000000000EE00000..0x000000000F3E7008 size=6044 KB
+[K64] pmm64 total=117351 free=117193
+[K64] pmm64 alloc/free/pattern [PASS]
+[K64] paging64 identity map (2MB pages) + NX [PASS]
+[K64] mapped RAM limit=0x0000000020000000
+[K64] FPU/SSE context enabled (fxsave/fxrstor per task)
+[K64] paging64 multi-PT user map [PASS]
+[K64] GUI blob spawn/multi-page CR3 [PASS]
+[K64] gfx64 framebuffer PAT WC mapping
+[K64] hw validation build 32AV
+[K64] GOP framebuffer console ready 1920x1080 base=0x0000000080000000
+[K64] gfx64 backbuffer 1920x1080 pages=2025 [PASS]
+[K64] gdt64/tss64 (ltr=0x18) [PASS]
+[K64] #BP caught by IDT64 handler, resuming
+[K64] idt64 exception (#BP) round-trip [PASS]
+[K64] syscall64 MSRs (STAR/LSTAR/SFMASK/SCE) [PASS]
+[K64] syscall table 136/136 [PASS]
+[K64] timer PIC-PIT IRQ0 100Hz [PASS]
+[K64] input64 init ps2 mouse=1 keyboard=1
+[K64] SMP MADT cpu_ids=2 AP online=1 jobs=2 [PASS]
+[K64] SMP per-CPU GDT/TSS+AP jobs [PASS]
+[K64] SMP AP LAPIC timer ticks [PASS] bus=999MHz target=250Hz
+[K64] SMP AP preemptive ctx switch [PASS]
+[K64] net e1000 PCI/MMIO/MAC/TX [PASS] mac=525400123456
+[K64] net e1000 RX/ARP reply [PASS] gw=52550A000202
+[K64] net ICMP echo reply [PASS]
+[K64] net UDP loopback TX/RX/checksum [PASS]
+[K64] net UDP DHCP DISCOVER/OFFER [PASS] ip=0x000000000A00020F
+[K64] net TCP test [SKIP] (sunucu yok)
+[K64] net TCP server listening port=18082
+[K64] net TCP listen/accept [SKIP] (istemci yok)
+[K64] net TCP RTO retransmit [PASS] retx>=1
+[K64] net TCP loopback multi-conn/OOO/SACK [PASS]
+[HW] xHCI dev0 port=1 slot=1 speed=4 vid=0x00000000000046F4 pid=0x0000000000000001 class=0
+[K64] USB xHCI PCI/MMIO/reset/port/slot/address/descriptor [PASS] ports=8 port=1 speed=4 vid=0x00000000000046F4 pid=0x0000000000000001 class=0
+[K64] USB mass storage BOT/SCSI config/config-endpoint [PASS] if=0 dci_out=4 dci_in=3 maxp_out=1024 maxp_in=1024
+[K64] USB storage BOT/SCSI INQUIRY/READ-CAP/READ10/WRITE10 [PASS] vendor=QEMU product=QEMU HARDDISK lba=131071 block=512 lba0=USBDISK lba1=write-readback
+[K64] USB EHCI [SKIP] (denetleyici yok)
+[K64] NVMe [SKIP] (denetleyici yok)
+[K64] block ATA PIO sector0 magic [PASS] sectors=65536
+[K64] tmpfs persistent backing active
+[K64] fs64 persistent ATA FS [PASS] persisted=0
+[K64] fs64 mkdir/stat/list/unlink [PASS]
+[K64] fs64 permission enforcement [PASS]
+[K64] fs64 tree/owner/group/rename/rmdir [PASS]
+[K64] VFS/POSIX open/read/write/seek/stat/readdir/pipe/dup/proc/dev [PASS]
+[K64] disk ELF malformed/overflow rejection [PASS]
+[K64] /bin alias table [PASS]
+[K64] box fs mkdir/list/rmdir [PASS]
+[K64] tmpfs persistent mirror [PASS]
+K64-RING3-SYSCALL-OK
+[K64] ring3 user task + syscall entry/return [PASS]
+[ULIB64] printf 42 ab str Q ok
+ULIB64-OK
+[K64] userlib64 C API + fs/blk/net syscall wrappers [PASS]
+[K64] SMP AP ring3 user task [PASS]
+[K64] SMP task table + AP preemptive ring3 scheduler [PASS] tasks=4 switches=130 zombies=0 zcreated=5 reaped=5 blocks=2 reparents=1 orphan_reaps=1 sigs=3 sleeps=62 wakes=61
+[K64] gfx64 vsync enabled (VGA retrace)
+[K64] gfx64 display info/map/flush [PASS]
+[K64] shm64 shared surface create/map/unmap/destroy [PASS]
+[K64] input64 queue/ps2/hid/input_read [PASS]
+[K64] ipc64 listen/connect/send/recv/close [PASS]
+[I3] gpucomp64 2d/3d rasterizer ready 1920x1080
+[I3] x11 protocol server ready
+[WL64] term client up
+[I3] config default bindings=64 rules=0 assigns=0 includes=0 lines=73 errors=0
+[I3] compositor ready
+[I3] window mapped
+[I3] spawn ok
+[WL64] demo client up
+[I3] window mapped
+[I3] window closed
+[K64] i3 4.25-charOS compositor window/split/workspace/launcher/fullscreen/close [PASS]
+K[64] ALL TESTS PASS (halt)

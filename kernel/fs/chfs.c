@@ -8,6 +8,8 @@
 #include <drivers/serial.h>
 #include <process/task.h>
 #include <process/pipe.h>
+/* 5.2d: soket kapatma (zayif baglanti: soketsiz host testlerinde 0) */
+extern int sock_close(int sid) __attribute__((weak));
 
 /* chFS - Char File System (basit ramfs) */
 
@@ -84,7 +86,8 @@ void chfs_init(void) {
     inode_table[0].blocks[0] = 0;
     // Root dizine kendisi için bir dirent yaz
     struct dirent* de = (struct dirent*)block_pool[0];
-    strncpy(de->name, "/", 24);
+    strncpy(de->name, "/", FS_DIRENT_NAME_LEN - 1);
+    de->name[FS_DIRENT_NAME_LEN - 1] = '\0';
     de->inode_id = 0;
 
     vga_puts("[7A] chFS init\n");
@@ -101,8 +104,8 @@ int fs_create(const char* path) {
             inode_table[i].id = i;
             inode_table[i].type = FT_FILE;
             inode_table[i].size = 0;
-            strncpy(inode_table[i].name, path, 31);
-            inode_table[i].name[31] = '\0';
+            strncpy(inode_table[i].name, path, sizeof(inode_table[i].name) - 1);
+            inode_table[i].name[sizeof(inode_table[i].name) - 1] = '\0';
             for (int k = 0; k < CHFS_DATABLOCKS; k++) inode_table[i].blocks[k] = -1;
             int blk_idx = -1;
             for (int b = 0; b < FS_MAX_BLOCKS; b++) {
@@ -116,6 +119,7 @@ int fs_create(const char* path) {
             inode_table[i].blocks[0] = blk_idx;
             inode_table[i].permissions = PERM_R | PERM_W | PERM_X;
             inode_table[i].ref_count = 0;
+            inode_table[i].deleted = 0;
             /* 14E: sahiplik o anki task'tan (yoksa root), mod 0644 */
             {
                 struct task* ct = task_current();
@@ -170,9 +174,12 @@ int fs_open(const char* path, int mode) {
         }
     }
     if (ino < 0) return -1;
-    /* 14E: mevcut dosyada kip denetimi (dizinler serbest) */
+    /* 14E: mevcut dosyada kip denetimi (dizinler serbest).
+     * mode==0 (erişim biti yok) O_RDONLY sayılır - aksi halde 0 geçerek
+     * okuma izni atlanabilirdi. */
     if (inode_table[ino].type == FT_FILE) {
         int m = mode & 3;
+        if (m == 0) m = O_RDONLY;
         int need = (m == O_RDONLY) ? PERM_R : (m == O_WRONLY) ? PERM_W :
                    (m == O_RDWR) ? (PERM_R | PERM_W) : 0;
         if (need && fs_can_path(path, need) != 0) return -1;
@@ -312,6 +319,117 @@ int fs_write(int fd, const char* buf, int len) {
     }
 }
 
+/* inode referansını bırak; son referans + silinmişse blokları serbest bırak.
+ * ref_count tek doğruluk kaynağıdır (fs_close, fs_dup2, fs_close_table). */
+static void inode_put(int ino) {
+    if (ino < 0 || ino >= FS_MAX_FILES) return;
+    if (inode_table[ino].ref_count > 0) inode_table[ino].ref_count--;
+    if (inode_table[ino].ref_count == 0 && inode_table[ino].deleted) {
+        for (int k = 0; k < CHFS_DATABLOCKS; k++) {
+            int blk = inode_table[ino].blocks[k];
+            if (blk >= 0 && blk < FS_MAX_BLOCKS) block_used[blk] = 0;
+        }
+        inode_used[ino] = 0;
+        memset(&inode_table[ino], 0, sizeof(struct inode));
+    }
+}
+
+/* ============================================================
+ * VFS adaptörü (chfs_vfs.c) için yardımcılar.
+ * fd tablosu gerektirmeyen ofset tabanlı inode G/Ç + referans yönetimi.
+ * ============================================================ */
+
+/* VFS referansı 0->1: chFS ref_count'u artır (unlink açık inode'u erteler). */
+void chfs_ino_ref(int ino) {
+    if (ino >= 0 && ino < FS_MAX_FILES && inode_used[ino] &&
+        inode_table[ino].ref_count < 0x7fffffff)
+        inode_table[ino].ref_count++;
+}
+
+/* VFS referansı 1->0: chFS referansını bırak; silinmişse blokları serbest bırak. */
+void chfs_ino_unref(int ino) {
+    if (ino >= 0 && ino < FS_MAX_FILES && inode_used[ino]) inode_put(ino);
+}
+
+static int ino_alloc_block(int ino, int blk_idx) {
+    int blk = inode_table[ino].blocks[blk_idx];
+    if (blk >= 0 && blk < FS_MAX_BLOCKS && block_used[blk]) return blk;
+    for (int b = 0; b < FS_MAX_BLOCKS; b++) {
+        if (!block_used[b]) {
+            block_used[b] = 1;
+            inode_table[ino].blocks[blk_idx] = b;
+            memset(block_pool[b], 0, FS_BLOCK_SIZE);
+            return b;
+        }
+    }
+    inode_table[ino].blocks[blk_idx] = -1;
+    return -1;
+}
+
+int chfs_ino_read(int ino, int off, char* buf, int len) {
+    if (ino < 0 || ino >= FS_MAX_FILES || !inode_used[ino] || !buf) return -1;
+    if (off < 0 || len < 0) return -1;
+    int size = inode_table[ino].size;
+    if (off >= size) return 0;
+    if (len > size - off) len = size - off;
+    int out = 0, remaining = len;
+    while (remaining > 0) {
+        int blk_idx = off / FS_BLOCK_SIZE;
+        int blk_off = off % FS_BLOCK_SIZE;
+        if (blk_idx >= CHFS_DATABLOCKS) break;
+        int blk = inode_table[ino].blocks[blk_idx];
+        if (blk < 0 || blk >= FS_MAX_BLOCKS) break;
+        int chunk = FS_BLOCK_SIZE - blk_off;
+        if (chunk > remaining) chunk = remaining;
+        memcpy(buf + out, &block_pool[blk][blk_off], chunk);
+        out += chunk; off += chunk; remaining -= chunk;
+    }
+    return out;
+}
+
+int chfs_ino_write(int ino, int off, const char* buf, int len) {
+    if (ino < 0 || ino >= FS_MAX_FILES || !inode_used[ino] || !buf) return -1;
+    if (off < 0 || len < 0) return -1;
+    if (inode_table[ino].type == FT_DIR) return -1;
+    int max_size = CHFS_DATABLOCKS * FS_BLOCK_SIZE;
+    if (off >= max_size) return -1;
+    if (len > max_size - off) len = max_size - off;
+    int old_size = inode_table[ino].size;
+    if (off > old_size) {
+        /* Boyutun ötesine yazma: aradaki boşluğu sıfırla (eski içerik sızmasın) */
+        for (int p = old_size; p < off; p++) {
+            int bi = p / FS_BLOCK_SIZE, bo = p % FS_BLOCK_SIZE;
+            if (bi >= CHFS_DATABLOCKS) return -1;
+            int blk = ino_alloc_block(ino, bi);
+            if (blk < 0) return -1;
+            block_pool[blk][bo] = 0;
+        }
+        inode_table[ino].size = off;
+    }
+    int written = 0;
+    while (written < len) {
+        int bi = (off + written) / FS_BLOCK_SIZE;
+        int bo = (off + written) % FS_BLOCK_SIZE;
+        if (bi >= CHFS_DATABLOCKS) break;
+        int blk = ino_alloc_block(ino, bi);
+        if (blk < 0) break;
+        int chunk = FS_BLOCK_SIZE - bo;
+        if (chunk > len - written) chunk = len - written;
+        memcpy(&block_pool[blk][bo], buf + written, chunk);
+        written += chunk;
+    }
+    if (off + written > inode_table[ino].size)
+        inode_table[ino].size = off + written;
+    return written;
+}
+
+int chfs_ino_truncate(int ino) {
+    if (ino < 0 || ino >= FS_MAX_FILES || !inode_used[ino]) return -1;
+    if (inode_table[ino].type == FT_DIR) return -1;
+    inode_table[ino].size = 0;
+    return 0;
+}
+
 /* 14C: dup2 — hedefi zorla kapatıp (console pini burada geçersiz)
  * eski girdinin kopyasını yerleştirir. Dönen: newfd / -1. */
 int fs_dup2(int oldfd, int newfd) {
@@ -321,9 +439,8 @@ int fs_dup2(int oldfd, int newfd) {
     if (oldfd == newfd) return newfd;
     struct fd_entry* dst = &tbl[newfd];
     if (dst->valid) {
-        if (dst->type == FD_FILE && dst->inode_id >= 0 &&
-            dst->inode_id < FS_MAX_FILES)
-            inode_table[dst->inode_id].ref_count--;
+        if (dst->type == FD_FILE)
+            inode_put(dst->inode_id);
         else if (dst->type == FD_PIPE && dst->pipe)
             pipe_close_end(dst->pipe, dst->pipe_write);
         /* console girdisinin ref sayacı yok; üzerine yazılır */
@@ -345,6 +462,15 @@ int fs_close(int fd) {
     if (!fe) return -1;
     // 12D: console fd'ler (0/1/2) kapatılamaz, hep açık kalır
     if (fe->type == FD_CONSOLE) return 0;
+    if (fe->type == FD_SOCKET) {
+        /* 5.2d: gorev olumunde soket fd otomatik kapanir */
+        int sid = fe->sock_id;
+        fe->valid = 0;
+        fe->type = FD_NONE;
+        fe->sock_id = -1;
+        if (sock_close) sock_close(sid);
+        return 0;
+    }
     if (fe->type == FD_PIPE) {
         struct pipe* p = fe->pipe;
         int is_w = fe->pipe_write;
@@ -357,9 +483,7 @@ int fs_close(int fd) {
     int ino = fe->inode_id;
     fe->valid = 0;
     fe->type = FD_NONE;
-    if (ino >= 0 && ino < FS_MAX_FILES) {
-        inode_table[ino].ref_count--;
-    }
+    inode_put(ino);
     return 0;
 }
 
@@ -379,11 +503,17 @@ void fs_close_table(struct fd_entry* tbl) {
             tbl[i].type = FD_NONE;
             tbl[i].pipe = 0;
             if (p) pipe_close_end(p, is_w);
+        } else if (tbl[i].type == FD_SOCKET) {
+            int sid = tbl[i].sock_id;
+            tbl[i].valid = 0;
+            tbl[i].type = FD_NONE;
+            tbl[i].sock_id = -1;
+            if (sock_close) sock_close(sid);
         } else if (tbl[i].type == FD_FILE) {
             int fino = tbl[i].inode_id;
             tbl[i].valid = 0;
             tbl[i].type = FD_NONE;
-            if (fino >= 0 && fino < FS_MAX_FILES) inode_table[fino].ref_count--;
+            inode_put(fino);
         } else {
             tbl[i].valid = 0;
             tbl[i].type = FD_NONE;
@@ -406,7 +536,7 @@ int fs_mkdir(const char* path) {
     if (blk >= 0 && blk < FS_MAX_BLOCKS) {
         struct dirent* de = (struct dirent*)&block_pool[blk][0];
         memset(de, 0, sizeof(struct dirent));
-        strncpy(de->name, ".", 24);
+        strncpy(de->name, ".", FS_DIRENT_NAME_LEN - 1);
         de->inode_id = ino;
     }
     inode_table[ino].size = sizeof(struct dirent);
@@ -461,6 +591,15 @@ int fs_unlink(const char* path) {
         }
     }
     if (ino < 0) return -1; // bulunamadı
+    if (inode_table[ino].type == FT_DIR && inode_table[ino].ref_count > 0)
+        return -1; // açık dizin silinemez
+    if (inode_table[ino].ref_count > 0) {
+        /* Hâlâ açık: POSIX semantiği - isimden kaldır, veriyi son close
+         * serbest bıraksın. Blokları şimdi vermek use-after-free olurdu. */
+        inode_table[ino].deleted = 1;
+        inode_table[ino].name[0] = '\0';
+        return 0;
+    }
     for (int k = 0; k < CHFS_DATABLOCKS; k++) {
         int blk = inode_table[ino].blocks[k];
         if (blk >= 0 && blk < FS_MAX_BLOCKS) block_used[blk] = 0;
@@ -474,7 +613,7 @@ void fs_list(void) {
     vga_puts("chFS files:\n");
     serial_puts("chFS files:\n");
     for (int i = 0; i < FS_MAX_FILES; i++) {
-        if (inode_used[i]) {
+        if (inode_used[i] && inode_table[i].name[0]) {
             vga_puts("  "); vga_puts(inode_table[i].name);
             vga_puts(" ("); vga_putdec(inode_table[i].size); vga_puts(" bytes)\n");
             serial_puts("  "); serial_puts(inode_table[i].name);
@@ -638,7 +777,7 @@ int chfs_move(const char* oldpath, const char* newpath) {
     }
     if (oino < 0) return -1;         /* kaynak yok */
     if (nino >= 0) return -2;        /* hedef zaten var */
-    strncpy(inode_table[oino].name, newpath, 32 - 1);
-    inode_table[oino].name[32 - 1] = 0;
+    strncpy(inode_table[oino].name, newpath, sizeof(inode_table[oino].name) - 1);
+    inode_table[oino].name[sizeof(inode_table[oino].name) - 1] = 0;
     return 0;
 }

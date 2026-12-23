@@ -56,7 +56,14 @@ ap_prot32:
     movl %eax, %gs
     movl %eax, %ss
 
-    /* Paging: CR3 = kernel page_directory (identity, 0x7000 hâlâ okunur) */
+    /* 3E: PAE + EFER.NXE (paging'i açmadan önce), CR3 = kernel PDPT */
+    movl %cr4, %eax
+    orl  $0x20, %eax
+    movl %eax, %cr4
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl  $0x800, %eax
+    wrmsr
     movl INFO_CR3, %eax
     movl %eax, %cr3
     movl %cr0, %eax

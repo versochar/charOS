@@ -107,3 +107,63 @@ int sched64_tick(void) {
     if (!sched_inited) return -1;
     return rotate_best_class();
 }
+
+/* ============================================================
+ * 47G: Bağlam/iş kuyruğu zamanlayıcısı (ctx API)
+ * GPU/compute iş kuyruklarını önceliğe göre boşaltır.
+ * ============================================================ */
+#define SCHED64_CTX_MAX 16
+
+struct sched64_ctx {
+    int used;
+    int prio;
+    u64 quantum_us;
+    u64 pending;
+    int preempted;
+};
+static struct sched64_ctx s_ctx[SCHED64_CTX_MAX];
+
+int sched64_ctx_add(int prio, u64 quantum_us) {
+    for (int i = 0; i < SCHED64_CTX_MAX; i++) {
+        if (!s_ctx[i].used) {
+            s_ctx[i].used = 1;
+            s_ctx[i].prio = prio;
+            s_ctx[i].quantum_us = quantum_us;
+            s_ctx[i].pending = 0;
+            s_ctx[i].preempted = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int sched64_submit(int ctx, u64 jobs) {
+    if (ctx < 0 || ctx >= SCHED64_CTX_MAX || !s_ctx[ctx].used) return -1;
+    if (jobs == 0) return -1;
+    if (s_ctx[ctx].preempted) return -1;
+    s_ctx[ctx].pending += jobs;
+    return 0;
+}
+
+/* Bekleyen tüm işleri öncelik sırasıyla (küçük prio önce) çalıştır.
+ * Dönüş: tamamlanan toplam iş. Kesilmiş (preempted) bağlam çalışmaz. */
+u64 sched64_run(void) {
+    u64 done = 0;
+    for (;;) {
+        int best = -1;
+        for (int i = 0; i < SCHED64_CTX_MAX; i++) {
+            if (!s_ctx[i].used || s_ctx[i].preempted || s_ctx[i].pending == 0) continue;
+            if (best < 0 || s_ctx[i].prio < s_ctx[best].prio) best = i;
+        }
+        if (best < 0) break;
+        done += s_ctx[best].pending;
+        s_ctx[best].pending = 0;
+    }
+    return done;
+}
+
+int sched64_preempt(int ctx) {
+    if (ctx < 0 || ctx >= SCHED64_CTX_MAX || !s_ctx[ctx].used) return -1;
+    s_ctx[ctx].preempted = 1;
+    return 0;
+}

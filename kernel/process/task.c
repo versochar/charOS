@@ -1,8 +1,10 @@
 #include <process/task.h>
+#include <core/cpu_sec.h>
 #include <process/cap.h>
 #include <process/sandbox.h>
 #include <memory/kheap.h>
 #include <memory/paging.h>
+#include <memory/mmap.h>
 #include <core/spinlock.h>
 #include <drivers/vga.h>
 #include <drivers/serial.h>
@@ -41,7 +43,6 @@ static void idle_func(void) {
 
 /* TSS stack güncelle */
 extern void tss_set_stack(uint32_t ss0, uint32_t esp0);
-extern uint32_t page_directory[1024];
 
 static void fd_table_init(struct task* t);
 void fd_table_copy(struct task* dst, struct task* src);
@@ -157,6 +158,9 @@ void fd_table_copy(struct task* dst, struct task* src) {
                     extern int inode_used[FS_MAX_FILES];
                     if (inode_used[ino]) inode_table[ino].ref_count++;
                 }
+            } else if (dst->fd_table[i].type == FD_SOCKET) {
+                extern int sock_ref(int sid) __attribute__((weak));
+                if (sock_ref) sock_ref(dst->fd_table[i].sock_id);
             } else if (dst->fd_table[i].type == FD_PIPE) {
                 struct pipe* p = dst->fd_table[i].pipe;
                 if (p) {
@@ -186,7 +190,9 @@ struct task* task_prepare(const char* name) {
     t->stack = (uint32_t*)kmalloc(TASK_STACK_SIZE);
     if (!t->stack) { kfree(t); return 0; }
     t->stack_top = (uint32_t)t->stack + TASK_STACK_SIZE;
-    t->state = TASK_READY; /* fork finalize sonrası READY; schedule hemen değil */
+    /* fork_task bu struct'ı daha doldururken zamanlayıcı onu seçmemeli.
+     * BLOCKED başlat; fork tamamlanınca READY yapılır. */
+    t->state = TASK_BLOCKED;
     t->next = 0;
     /* PID benzersizliği: task_lock korunmasa da next_pid tek CPU'da yazılır
      * ama fork syscall kesmeleri kapalı; listeye eklemeyi lock ile yap. */
@@ -206,59 +212,23 @@ struct task* task_prepare(const char* name) {
  * Unix fork semantiği: çocuk tüm register'ların kopyasıyla başlar (eax=0 hariç).
  * Düzen: stash(ecx/edx değerleri) + 20B iret çerçevesi; iret'in esp slotu
  * orijinal esp'yi gösterir, stash ölü stack altında kalır. */
+extern void fork_enter_user_full(uint32_t eip, uint32_t esp, uint32_t eflags,
+                                 uint32_t cs, uint32_t ss,
+                                 uint32_t edi, uint32_t esi, uint32_t ebp,
+                                 uint32_t ebx, uint32_t edx, uint32_t ecx);
+
 void enter_user_mode_fork(void) {
     struct task* t = current_task;
-    uint32_t eip    = t->user_eip;
-    uint32_t esp    = t->user_esp;
-    /* H2 FIX: iret imajını sanitize et (fork sanitize'ını atlayan eski/
-     * harici task'lar dahil hiçbir yoldan TF/DF/IOPL user'a sızmasın). */
     uint32_t eflags = (t->user_eflags ? t->user_eflags : 0x202u);
     eflags = (eflags & 0x8D7u) | 0x202u;
-    t->user_eflags = eflags; /* depolanan kopyayı da temiz tut */
-    /* Stash: iret çerçevesi 7 register'a sığmaz (9 canlı değer); fork_ecx/edx
-     * user stack'in tepesine yazılır, çerçeve kurulduktan sonra geri yüklenir.
-     * (Kernel VA'dan user stack'e doğrudan yazılabilir — signal_deliver deseni.) */
-    uint32_t adj = esp - 8;
-    ((volatile uint32_t*)adj)[0] = t->fork_ecx;
-    ((volatile uint32_t*)adj)[1] = t->fork_edx;
-    /* Segmentler önce (henüz hiçbir canlı değer register'da değil;
-     * volatile bariyer C atamalarını sonra tutar). */
-    asm volatile(
-        "mov $0x23, %%ax\n\t"
-        "mov %%ax, %%ds\n\t"
-        "mov %%ax, %%es\n\t"
-        "mov %%ax, %%fs\n\t"
-        "mov %%ax, %%gs\n\t"
-        ::: "eax", "memory");
-    register uint32_t r_si asm("esi") = t->fork_esi;
-    register uint32_t r_di asm("edi") = t->fork_edi;
-    register uint32_t r_bx asm("ebx") = t->fork_ebx;
-    register uint32_t r_bp asm("ebp") = t->fork_ebp;
-    register uint32_t r_dx asm("edx") = eip;
-    register uint32_t r_cx asm("ecx") = adj;
-    register uint32_t r_ax asm("eax") = eflags;
-    /* KÖK NEDEN FIX (H2): "m" operandı esp switch'inden SONRA user stack'ten
-     * okurdu. Burada switch sonrası SADECE esp-relative (user stack'in kendisi)
-     * ve sabitler kullanılır; kernel belleğine dokunulmaz. ebp'ye hiç
-     * dokunulmaz (girdi olarak taşınır). Bu blok dönmez (iret). */
-    asm volatile(
-        "movl %%ecx, %%esp\n\t"   /* esp = adj */
-        "leal 8(%%esp), %%ecx\n\t" /* ecx = orig esp (iret esp slotu için) */
-        "pushl $0x23\n\t"          /* ss */
-        "pushl %%ecx\n\t"          /* esp */
-        "pushl %%eax\n\t"          /* eflags */
-        "pushl $0x1B\n\t"          /* cs */
-        "pushl %%edx\n\t"          /* eip */
-        "movl 20(%%esp), %%ecx\n\t" /* stash'ten fork_ecx */
-        "movl 24(%%esp), %%edx\n\t" /* stash'ten fork_edx */
-        "xorl %%eax, %%eax\n\t"   /* fork() == 0 */
-        "iret\n\t"
-        :
-        : "r"(r_si), "r"(r_di), "r"(r_bx), "r"(r_bp),
-          "r"(r_dx), "r"(r_cx), "r"(r_ax)
-        : "memory"
-    );
-    for(;;) asm volatile("hlt");
+    t->user_eflags = eflags;
+    /* 3C/SMAP: iret çerçevesi kernel yığınında kurulur; kullanıcı yığınına
+     * CPL0'dan yazılmaz. fork_enter_user_full tüm genel register'ları
+     * kopyalar ve eax=0 (fork child) ile iret eder. */
+    fork_enter_user_full(t->user_eip, t->user_esp, eflags, 0x1B, 0x23,
+                         t->fork_edi, t->fork_esi, t->fork_ebp,
+                         t->fork_ebx, t->fork_edx, t->fork_ecx);
+    for (;;) __asm__ volatile("hlt");
 }
 
 void fork_child_finalize(void) {
@@ -377,23 +347,70 @@ struct task* task_create_user(void (*entry)(void), const char* name) {
     return t;
 }
 
+/* Bir görevin tüm çekirdek kaynaklarını serbest bırak: VMA düğümleri
+ * (thread'ler paylaştığı için atlanır), address space (son referansta
+ * sayfalar+tablolar+PD), çekirdek yığını ve task struct'ı. */
+void task_free(struct task* t) {
+    if (!t) return;
+    if (!t->is_thread) {
+        struct vm_area* v = t->vmas;
+        while (v) {
+            struct vm_area* n = v->next;
+            kfree(v);
+            v = n;
+        }
+    }
+    t->vmas = 0;
+    if (t->cr3) {
+        paging_space_unref(t->cr3);
+        t->cr3 = 0;
+    }
+    if (t->stack) { kfree(t->stack); t->stack = 0; }
+    kfree(t);
+}
+
+/* Kurulumu tamamlanamayan görevi listeden çıkar ve kaynaklarını ver.
+ * (task_prepare ile eklenmiş ama fork/yükleme başarısız olmuş çocuklar.) */
+void task_discard(struct task* t) {
+    if (!t) return;
+    uint32_t flags;
+    spin_lock_irqsave(&task_lock, &flags);
+    struct task* cur = task_list;
+    struct task* prev = 0;
+    while (cur) {
+        if (cur == t) {
+            if (prev) prev->next = cur->next; else task_list = cur->next;
+            break;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+    spin_unlock_irqrestore(&task_lock, flags);
+    task_free(t);
+}
+
 void task_exit(void) {
+    struct task* self = task_current();
+    if (!self) self = current_task;
     // 12D: Kapanan task'in tüm açık fd'lerini kapat (pipe'lar dahil)
     // chfs ve pipe katmanı task_current()->fd_table üzerinden çalışır
     extern int fs_close(int fd);
     for (int i = 0; i < 16; i++) {
-        if (current_task->fd_table[i].valid) {
+        if (self->fd_table[i].valid) {
             fs_close(i);
         }
     }
-    // 12H: waitpid için parent'ı uyandır
+    // 12H: waitpid için parent'ı uyandır + SIGCHLD kuyruğa al
     extern void wait_wakeup_parent(struct task* child);
-    wait_wakeup_parent(current_task);
+    wait_wakeup_parent(self);
+    // Zombie çocukları biç, canlıları init'e devret (sızıntı önleme)
+    extern void task_reap_orphans(struct task* parent);
+    task_reap_orphans(self);
     uint32_t flags;
     spin_lock_irqsave(&task_lock, &flags);
-    current_task->state = TASK_DEAD;
-    vga_puts("[4A] Task exit pid "); vga_putdec(current_task->pid); vga_puts("\n");
-    serial_puts("[4A] Task exit pid "); serial_puthex(current_task->pid); serial_puts("\n");
+    self->state = TASK_DEAD;
+    vga_puts("[4A] Task exit pid "); vga_putdec(self->pid); vga_puts("\n");
+    serial_puts("[4A] Task exit pid "); serial_puthex(self->pid); serial_puts("\n");
     spin_unlock_irqrestore(&task_lock, flags);
     // Bir sonraki task'e geç
     schedule();
@@ -511,33 +528,13 @@ void schedule(void) {
     tss_set_stack_cpu(cpu, 0x10, next->stack_top);
 
     // 12A: Address space switch (per-task CR3)
-    uint32_t target_cr3 = next->cr3 ? next->cr3 : (uint32_t)page_directory;
+    uint32_t target_cr3 = next->cr3 ? next->cr3 : paging_kernel_cr3();
     extern void paging_switch_space(uint32_t cr3);
     paging_switch_space(target_cr3);
 
-    // 12G: signal delivery - CR3 hedefe geçtikten SONRA (next'in user stack'i
-    // mevcut space'te map'li). Pending signal varsa handler'a yönlendir.
-    if (next->sig_pending) {
-        for (int s = 0; s < 32; s++) {
-            if ((next->sig_pending & (1u << s)) && next->sig_handlers[s]) {
-                uint32_t handler = next->sig_handlers[s];
-                next->sig_pending &= ~(1u << s);
-                uint32_t new_esp = next->user_esp - 32;
-                /* Guard: hedef user stack map'li değilse frame yazma
-                 * (ring-0 fault = kilitlenme). Sinyal düşer, task yaşar. */
-                extern uint32_t paging_get_phys(uint32_t virt);
-                if (!paging_get_phys(new_esp) || !paging_get_phys(next->user_esp - 1)) break;
-                uint32_t* stack = (uint32_t*)new_esp;
-                stack[0] = next->user_eip;
-                stack[1] = next->user_esp;
-                stack[2] = next->user_eflags;
-                stack[3] = s; // sig num
-                next->user_esp = new_esp;
-                next->user_eip = handler;
-                break;
-            }
-        }
-    }
+    /* 12G-2: Sinyal teslimi artık trap çerçevesi (regs) üzerinden IRQ/syscall
+     * çıkışında yapılır (isr.c, syscall.c). Burada user_eip/user_esp alanlarını
+     * yamamak yanlıştı: devam eden görev iret çerçevesini kullanır. */
 
     // Lock'ı bırak ama interrupt'lar hala kapalı kalsın - switch sırasında
     spin_unlock(&rq_lock[cpu]);

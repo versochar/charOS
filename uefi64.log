@@ -1,0 +1,23 @@
+[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;056;240t[2J[001;001H[2J[001;001H[=3h[2J[001;001H[2J[001;001H[8;042;160t[2J[001;001HBdsDxe: loading Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU DVD-ROM QM00003 " from PciRoot(0x0)/Pci(0x1,0x1)/Ata(Secondary,Master,0x0)
+charOS 64-bit UEFI loader (PIE+KASLR)
+kernel64.elf ok=18336B
+KASLR base=0x0000000009000000
+relocs=35
+kernel64 yerlesti 0x0000000009000000..0x000000000901a000 entry=0x0000000009000000
+ExitBootServices + long mode'a gecis...
+
+K[64] charOS-64 kernel: UEFI -> long mode boot
+[K64] long mode (EFER.LMA+LME) [PASS]
+[K64] KASLR load base=0x0000000009000000 reloc=ok [PASS]
+[K64] bootinfo magic OK; mmap entries=23
+[K64] kernel image=0x0000000009000000..0x00000000090190E0 size=100 KB
+[K64] pmm64 total=120218 free=120060
+[K64] pmm64 alloc/free/pattern [PASS]
+[K64] paging64 identity map (2MB pages) + NX [PASS]
+[K64] mapped RAM limit=0x000000001FEB6000
+[K64] gdt64/tss64 (ltr=0x18) [PASS]
+[K64] #BP caught by IDT64 handler, resuming
+[K64] idt64 exception (#BP) round-trip [PASS]
+[K64] syscall64 MSRs (STAR/LSTAR/SFMASK/SCE) [PASS]
+K[64] ALL TESTS PASS (halt)

@@ -1,5 +1,7 @@
 #include <drivers/timer.h>
 #include <process/task.h>
+#include <process/signal.h>
+#include <memory/swap.h>
 #include <core/power.h>
 #include <drivers/thermal.h>
 #include <drivers/vga.h>
@@ -41,9 +43,15 @@ void timer_handler(struct registers* regs)
     /* 21A: ağ arayüzünden gelen paketleri al */
     extern void e1000_timer_poll(void);
     e1000_timer_poll();
+    /* 5.2b: TCP zamanlayıcısı (RTO/yeniden iletim) */
+    extern void tcp_timer_poll(void);
+    tcp_timer_poll();
     /* 26C: USB-HID kesme raporlarını tara (100Hz) */
     extern void usbhid_timer_poll(void);
     usbhid_timer_poll();
+    /* 32J: swap/page geri kazanım daemon'u (kendi içinde 1 sn'de bir tetiklenir;
+     * serbest frame azalınca çalışmayan görevlerin sayfalarını swap'a taşır) */
+    swap_daemon_tick();
     // 12E: wakeup sleepers
     struct task* t = task_list;
     while (t) {
@@ -61,6 +69,9 @@ void sleep_until(uint32_t until) {
     int cpu = cpu_id_get();
     struct task* cur = current_per_cpu[cpu] ? current_per_cpu[cpu] : current_task;
     if (!cur) return;
+    /* EINTR: pending sinyal varsa hiç uykuya girme. signal_send çoktan
+     * çalıştıysa bizi bir daha uyandırmaz; burada yakalanmalı. */
+    if (signal_has_pending(cur)) return;
     cur->sleep_until = until;
     cur->state = TASK_BLOCKED;
     // will be woken by timer_handler

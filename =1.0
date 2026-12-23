@@ -1,0 +1,3 @@
+[sdk] compile OK: sdk/examples/wsdkhello.c -> 10328B ELF
+[sdk] package OK: build/sdk/wsdkhello-1.0.char (wsdkhello 1.0 x86_64, 3 dosya, 10968B, rsa-sha256)
+[sdk] verify+install OK: /boot/apps/wsdkhellodyn.elf -> build/sdk-root/boot/apps/wsdkhellodyn.elf

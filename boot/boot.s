@@ -88,13 +88,87 @@ protected_mode:
     movl %eax, %gs
     movl %eax, %ss
 
-    /* Multiboot argümanlarını stack'ten al ve kernel_main'e çağır
-       Dikkat: ESP zaten stack_top-8'de (push'lar korunuyor), yeniden ayarlama */
-    popl %ebx                 /* mboot_ptr */
-    popl %eax                 /* magic */
-    pushl %ebx
-    pushl %eax
-    call kernel_main
+    /* ============================================================
+     * 3I: 32-bit KASLR — kendi kendini yeniden konumlandırma
+     *  - Mevcut imaj link adresi 1MB'da (GRUB/UEFI loader buraya yükler).
+     *  - RTC saniyesi + RDTSC karışımından 4KB hizalı rastgele taban seç
+     *    [0x200000, 0x600000) (1024 yuva, 10 bit entropi).
+     *  - [1MB, __kaslr_image_end) aralığını yeni tabana kopyala, .bss'i
+     *    sıfırla, R_386_32 ofset tablosuna göre slide = base - 1MB ekle.
+     *  - Yeni stack'e geç, magic/mboot'u koru, kernel_main'i çağır.
+     * Not: Bu kod 1MB'daki kopyada çalışır; yeni kopyadaki boot kodu
+     * relokasyona uğrar ama tekrar çalıştırılmaz.
+     * ============================================================ */
+    movl %esp, %ebx           /* eski stack: [ebx]=mboot_ptr, [ebx+4]=magic */
+
+    /* RTC saniyesi (port 0x70/0x71) */
+    movw $0x70, %dx
+    movb $0x00, %al
+    outb %al, %dx
+    movw $0x71, %dx
+    inb %dx, %al
+    movzbl %al, %ecx
+    /* RDTSC + karıştırma */
+    rdtsc
+    xorl %edx, %eax
+    xorl %ecx, %eax
+    movl %eax, %esi
+    rdtsc
+    xorl %edx, %eax
+    roll $13, %eax
+    addl %esi, %eax
+    imull $2654435761, %eax, %eax
+    xorl %edx, %eax
+    /* 1024 yuva: base = 0x200000 + ((eax & 0x3FF) << 12) */
+    andl $0x3FF, %eax
+    shll $12, %eax
+    addl $0x200000, %eax
+    movl %eax, %ebp           /* yeni taban */
+
+    /* 1) imajı kopyala: [1MB, __kaslr_image_end) -> yeni taban */
+    movl $0x100000, %esi
+    movl %ebp, %edi
+    movl $__kaslr_image_end, %ecx
+    subl $0x100000, %ecx
+    cld
+    rep movsb
+
+    /* 2) yeni .bss'i sıfırla */
+    movl $__bss_start, %edi
+    subl $0x100000, %edi
+    addl %ebp, %edi
+    movl $kernel_end, %ecx
+    subl $__bss_start, %ecx
+    xorl %eax, %eax
+    rep stosb
+
+    /* 3) R_386_32 relokasyonlarını uygula (tablo eski kopyada da aynı) */
+    movl $__kaslr_relocs_start, %esi
+    movl %ebp, %edx
+    subl $0x100000, %edx      /* slide */
+reloc_loop:
+    movl (%esi), %eax
+    cmpl $0xFFFFFFFF, %eax
+    je reloc_done
+    addl %ebp, %eax           /* site = yeni_taban + (link_va - 1MB) */
+    addl %edx, (%eax)
+    addl $4, %esi
+    jmp reloc_loop
+reloc_done:
+
+    /* 4) kaydedilmiş magic/mboot'u eski stack'ten al */
+    movl 0(%ebx), %esi        /* mboot_ptr */
+    movl 4(%ebx), %edi        /* magic */
+    /* 5) yeni stack'e geç (eski stack 2MB altında, güvenli) */
+    movl $stack_top, %esp
+    subl $0x100000, %esp
+    addl %ebp, %esp
+    pushl %esi                /* mboot_ptr */
+    pushl %edi                /* magic */
+    movl $kernel_main, %eax
+    subl $0x100000, %eax
+    addl %ebp, %eax
+    call *%eax
 
     /* kernel_main dönerse sonsuz döngü */
     cli

@@ -1,0 +1,7 @@
+VER_1 {
+  global: ver_api;
+  local: *;
+};
+VER_2 {
+  global: ver_api;
+} VER_1;
