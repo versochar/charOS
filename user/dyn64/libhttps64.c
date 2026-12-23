@@ -75,17 +75,28 @@ static void hmac_sha256(const u8 *key, u32 klen, const u8 *p1, u32 l1,
     sha_final(&c,ih);
     sha_init(&c); sha_update(&c,opad,64); sha_update(&c,ih,32); sha_final(&c,out);
 }
-static void tls_prf(const u8 *sec, u32 slen, const char *label, const u8 *seed, u32 seedlen, u8 *out, u32 olen) {
-    u8 A[32], tmp[32], lseed[128];
+static void hmac_sha384(const u8 *key, u32 klen, const u8 *p1, u32 l1,
+                        const u8 *p2, u32 l2, const u8 *p3, u32 l3, u8 out[48]);
+/* TLS 1.2 PRF: cipher suite hash'ine gore SHA-256 (32B) veya SHA-384 (48B). */
+static void tls_prf12(int is384, const u8 *sec, u32 slen, const char *label,
+                      const u8 *seed, u32 seedlen, u8 *out, u32 olen) {
+    int hlen = is384 ? 48 : 32;
+    u8 A[48], tmp[48], lseed[160];
     u32 ll=0; while(label[ll]) { lseed[ll]=(u8)label[ll]; ll++; }
-    for (u32 i=0;i<seedlen && ll<128;i++) lseed[ll++]=seed[i];
-    hmac_sha256(sec,slen,lseed,ll,0,0,0,0,A);
+    for (u32 i=0;i<seedlen && ll<sizeof(lseed);i++) lseed[ll++]=seed[i];
+    if (is384) hmac_sha384(sec,slen,lseed,ll,0,0,0,0,A);
+    else hmac_sha256(sec,slen,lseed,ll,0,0,0,0,A);
     u32 done=0;
     while (done<olen) {
-        hmac_sha256(sec,slen,A,32,lseed,ll,0,0,tmp);
-        for (u32 i=0;i<32 && done<olen;i++) out[done++]=tmp[i];
-        hmac_sha256(sec,slen,A,32,0,0,0,0,A);
+        if (is384) hmac_sha384(sec,slen,A,(u32)hlen,lseed,ll,0,0,tmp);
+        else hmac_sha256(sec,slen,A,(u32)hlen,lseed,ll,0,0,tmp);
+        for (u32 i=0;i<(u32)hlen && done<olen;i++) out[done++]=tmp[i];
+        if (is384) hmac_sha384(sec,slen,A,(u32)hlen,0,0,0,0,A);
+        else hmac_sha256(sec,slen,A,(u32)hlen,0,0,0,0,A);
     }
+}
+static void tls_prf(const u8 *sec, u32 slen, const char *label, const u8 *seed, u32 seedlen, u8 *out, u32 olen) {
+    tls_prf12(0,sec,slen,label,seed,seedlen,out,olen);
 }
 
 /* ---- AES-128 + GCM ---- */
@@ -1983,12 +1994,14 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
     ch[cl++] = 3; ch[cl++] = 3;
     for (int i = 0; i < 32; i++) ch[cl++] = client_random[i];
     ch[cl++] = 0; /* legacy_session_id */
-    ch[cl++] = 0; ch[cl++] = 10;
+    ch[cl++] = 0; ch[cl++] = 14;
     ch[cl++] = 0x13; ch[cl++] = 0x01; /* TLS_AES_128_GCM_SHA256 */
     ch[cl++] = 0x13; ch[cl++] = 0x02; /* TLS_AES_256_GCM_SHA384 */
     ch[cl++] = 0x13; ch[cl++] = 0x03; /* TLS_CHACHA20_POLY1305_SHA256 */
-    ch[cl++] = 0x00; ch[cl++] = 0x9c;
-    ch[cl++] = 0xC0; ch[cl++] = 0x2F;
+    ch[cl++] = 0x00; ch[cl++] = 0x9c; /* TLS1.2 RSA AES128-GCM-SHA256 */
+    ch[cl++] = 0xC0; ch[cl++] = 0x2F; /* TLS1.2 ECDHE-RSA AES128-GCM-SHA256 */
+    ch[cl++] = 0x00; ch[cl++] = 0x9D; /* TLS1.2 RSA AES256-GCM-SHA384 */
+    ch[cl++] = 0xC0; ch[cl++] = 0x30; /* TLS1.2 ECDHE-RSA AES256-GCM-SHA384 */
     ch[cl++] = 1; ch[cl++] = 0;
     {
         u8 ext[256]; u32 el = 0;
@@ -2240,9 +2253,11 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     ch[cl++]=3; ch[cl++]=3;
     for (int i=0;i<32;i++) ch[cl++]=client_random[i];
     ch[cl++]=0; /* session id */
-    ch[cl++]=0; ch[cl++]=4;
+    ch[cl++]=0; ch[cl++]=8;
     ch[cl++]=0x00; ch[cl++]=0x9c; /* TLS_RSA_WITH_AES_128_GCM_SHA256 */
     ch[cl++]=0xC0; ch[cl++]=0x2F; /* TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 */
+    ch[cl++]=0x00; ch[cl++]=0x9D; /* TLS_RSA_WITH_AES_256_GCM_SHA384 */
+    ch[cl++]=0xC0; ch[cl++]=0x30; /* TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 */
     ch[cl++]=1; ch[cl++]=0; /* compression */
     {
         u8 ext[160]; u32 el=0;
@@ -2317,7 +2332,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
                 u32 pos=34; u8 sid=mb[pos++]; pos+=sid;
                 if (pos+3>ml) return -8;
                 u32 cs=((u32)mb[pos]<<8)|mb[pos+1];
-                if (cs!=0x009c && cs!=0xC02F) return -9;
+                if (cs!=0x009c && cs!=0xC02F && cs!=0x009D && cs!=0xC030) return -9;
                 sel_cipher=cs;
                 pos+=2; pos++; /* cipher + compression */
                 if (pos+2<=ml) {
@@ -2370,7 +2385,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     const u8 *sn; u32 snl, se=0;
     if (x509_pubkey(&srv,&sn,&snl,&se)!=0) return -16;
     u8 premaster[48]; u8 cke[300]; u32 ckel=0; u32 prelen=48;
-    if (sel_cipher==0xC02F) {
+    if (sel_cipher==0xC02F || sel_cipher==0xC030) {
         if (!got_ske || ske_len<40) return -17;
         if (ske_body[0]!=3 || ske_body[1]!=0 || ske_body[2]!=0x1d ||
             ske_body[3]!=32) return -17;
@@ -2410,17 +2425,20 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     if (tls_record_send(fd,22,hmsg,4+ckel)!=0) return -18;
     u8 seed[64];
     for (int i=0;i<32;i++) { seed[i]=client_random[i]; seed[32+i]=server_random[i]; }
-    u8 master[48], keyblk[40];
-    tls_prf(premaster,prelen,"master secret",seed,64,master,48);
+    int is384 = (sel_cipher==0x009D || sel_cipher==0xC030);
+    u32 keylen = is384 ? 32u : 16u;
+    u32 thlen = is384 ? 48u : 32u;
+    u8 master[48], keyblk[72];
+    tls_prf12(is384, premaster,prelen,"master secret",seed,64,master,48);
     for (int i=0;i<32;i++) { seed[i]=server_random[i]; seed[32+i]=client_random[i]; }
-    tls_prf(master,48,"key expansion",seed,64,keyblk,40);
+    tls_prf12(is384, master,48,"key expansion",seed,64,keyblk,2*keylen+8);
     struct tls_conn tc;
     for (u32 i=0;i<sizeof(tc);i++) ((u8*)&tc)[i]=0;
-    tc.fd=fd; tc.cseq=0; tc.sseq=0; tc.enc=1;
-    for (int i=0;i<16;i++) { tc.ckey[i]=keyblk[i]; tc.skey[i]=keyblk[16+i]; }
-    for (int i=0;i<4;i++) { tc.civ[i]=keyblk[32+i]; tc.siv[i]=keyblk[36+i]; }
-    u8 thash[32]; sha256_buf(hs,hsn,thash);
-    u8 cver[12]; tls_prf(master,48,"client finished",thash,32,cver,12);
+    tc.fd=fd; tc.cseq=0; tc.sseq=0; tc.enc=1; tc.cipher=is384 ? 2 : 0;
+    for (u32 i=0;i<keylen;i++) { tc.ckey[i]=keyblk[i]; tc.skey[i]=keyblk[keylen+i]; }
+    for (int i=0;i<4;i++) { tc.civ[i]=keyblk[2*keylen+i]; tc.siv[i]=keyblk[2*keylen+4+i]; }
+    u8 thash[48]; if (is384) sha384_buf(hs,hsn,thash); else sha256_buf(hs,hsn,thash);
+    u8 cver[12]; tls_prf12(is384, master,48,"client finished",thash,thlen,cver,12);
     u8 fin[16]; fin[0]=20; put_u24(fin+1,12); for (int i=0;i<12;i++) fin[4+i]=cver[i];
     for (int i=0;i<16;i++) if (hsn<sizeof(hs)) hs[hsn++]=fin[i];
     u8 ccs=1; if (tls_record_send(fd,20,&ccs,1)!=0) return -19;
@@ -2430,7 +2448,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
         for (int i=0;i<8;i++) aad[i]=(u8)(tc.cseq>>(56-i*8)); aad[8]=22; aad[9]=3; aad[10]=3; aad[11]=0; aad[12]=16;
         for (int i=0;i<4;i++) nonce[i]=tc.civ[i];
         for (int i=0;i<8;i++) nonce[4+i]=(u8)(tc.cseq>>(56-i*8));
-        gcm_crypt(tc.ckey,nonce,aad,13,fin,16,encout,tag,0);
+        gcm_crypt_n(tc.ckey,keylen,nonce,aad,13,fin,16,encout,tag,0);
         u8 body[40]; for (int i=0;i<8;i++) body[i]=(u8)(tc.cseq>>(56-i*8));
         for (int i=0;i<16;i++) body[8+i]=encout[i];
         for (int i=0;i<16;i++) body[24+i]=tag[i];
@@ -2452,13 +2470,13 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
             aad[8]=22; aad[9]=3; aad[10]=3; aad[11]=(u8)(ctlen>>8); aad[12]=(u8)ctlen;
             for (int i=0;i<4;i++) nonce[i]=tc.siv[i]; for (int i=0;i<8;i++) nonce[4+i]=rb[i];
             for (int i=0;i<16;i++) tag[i]=rb[8+ctlen+i];
-            if (gcm_decrypt(tc.skey,nonce,aad,13,rb+8,ctlen,tag,dec)!=0) return -25;
+            if (gcm_decrypt_n(tc.skey,keylen,nonce,aad,13,rb+8,ctlen,tag,dec)!=0) return -25;
             tc.sseq++;
             if (ctlen<4) return -26;
             int mt=dec[0]; u32 ml=((u32)dec[1]<<16)|((u32)dec[2]<<8)|dec[3];
             if (mt!=20 || ml!=12 || 4+ml>ctlen) return -27;
-            u8 th2[32]; sha256_buf(hs,hsn,th2);
-            u8 sver[12]; tls_prf(master,48,"server finished",th2,32,sver,12);
+            u8 th2[48]; if (is384) sha384_buf(hs,hsn,th2); else sha256_buf(hs,hsn,th2);
+            u8 sver[12]; tls_prf12(is384, master,48,"server finished",th2,thlen,sver,12);
             for (int i=0;i<12;i++) if (dec[4+i]!=sver[i]) return -28;
             got_sfin=1;
         }
@@ -2484,6 +2502,7 @@ static int tls_write_app(u8 type, const u8 *data, u32 len) {
         return 0;
     }
     u32 off=0;
+    u32 keylen = (tc->cipher == 2) ? 32u : 16u;
     while (off<len || (len==0 && off==0)) {
         u32 chunk=len-off; if (chunk>16384) chunk=16384;
         u8 recbuf[16384+64];
@@ -2493,7 +2512,7 @@ static int tls_write_app(u8 type, const u8 *data, u32 len) {
         for (int i=0;i<4;i++) nonce[i]=tc->civ[i];
         for (int i=0;i<8;i++) nonce[4+i]=(u8)(tc->cseq>>(56-i*8));
         for (int i=0;i<8;i++) recbuf[i]=aad[i];
-        gcm_crypt(tc->ckey,nonce,aad,13,data+off,chunk,recbuf+8,tag,0);
+        gcm_crypt_n(tc->ckey,keylen,nonce,aad,13,data+off,chunk,recbuf+8,tag,0);
         for (int i=0;i<16;i++) recbuf[8+chunk+i]=tag[i];
         if (tls_record_send(tc->fd,type,recbuf,8+chunk+16)!=0) return -1;
         tc->cseq++; off+=chunk;
@@ -2523,6 +2542,7 @@ static int tls_read_app(u8 *out, u32 cap, u32 *outlen) {
         *outlen = total; return 0;
     }
     for (;;) {
+        u32 keylen = (tc->cipher == 2) ? 32u : 16u;
         u8 rt=0; u8 rb[16384]; int rn=tls_record_recv(tc->fd,&rt,rb,sizeof(rb));
         if (rn<0) break;
         if (rt==21) { /* sifreli alert veya sifresiz kapanis */ return total?0:-1; }
@@ -2533,7 +2553,7 @@ static int tls_read_app(u8 *out, u32 cap, u32 *outlen) {
         aad[8]=23; aad[9]=3; aad[10]=3; aad[11]=(u8)(ctlen>>8); aad[12]=(u8)ctlen;
         for (int i=0;i<4;i++) nonce[i]=tc->siv[i]; for (int i=0;i<8;i++) nonce[4+i]=rb[i];
         for (int i=0;i<16;i++) tag[i]=rb[8+ctlen+i];
-        if (gcm_decrypt(tc->skey,nonce,aad,13,rb+8,ctlen,tag,dec)!=0) return -1;
+        if (gcm_decrypt_n(tc->skey,keylen,nonce,aad,13,rb+8,ctlen,tag,dec)!=0) return -1;
         tc->sseq++;
         u32 n=ctlen; if (n>cap-total) n=cap-total;
         for (u32 i=0;i<n;i++) out[total++]=dec[i];

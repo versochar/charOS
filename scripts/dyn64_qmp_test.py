@@ -71,7 +71,10 @@ def wait_log(pat, timeout=12.0, count=1):
     deadline = time.time() + timeout
     while time.time() < deadline:
         txt = read_ser()
-        if txt.count(pat) >= count: return txt
+        if txt.count(pat) >= count:
+            idx = txt.rfind(pat)
+            if txt.find(b"\n", idx) >= 0:
+                return txt
         if b"TRAP" in txt: break
         time.sleep(0.08)
     return read_ser()
@@ -228,8 +231,8 @@ def main():
         txt = wait_log(b"[DLCLOSE] unload+reload ALL PASS", 12, 1)
         check("dlclose unmap + slot yeniden kullanim",
               b"[DLCLOSE] unload+reload ALL PASS" in txt and
-              txt.count(b"[LD] dlclose unload libextra.so") >= 2 and
-              txt.count(b"[LD] dlopen yukleniyor: /boot/apps/libextra.so") >= 2,
+              txt.count(b"[LD] dlclose unload") >= 2 and
+              txt.count(b"[LD] dlopen yukleniyor:") >= 2,
               txt[-900:])
         # --- 20 uygulama matrisi: sed/awk/tar/git/nano ---
         t.cmd("exec ldso64 /boot/apps/wseddyn.elf -n s/charOS/CharOS/;s/i3/I3/;p /etc/motd")

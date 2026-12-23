@@ -457,6 +457,10 @@ def main():
           "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0")
     serve(18446, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"), body,
           "AES128-GCM-SHA256:@SECLEVEL=0")
+    serve(18467, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"),
+          b"TLS12-AES256-ECDHE-OK\n", "ECDHE-RSA-AES256-GCM-SHA384:@SECLEVEL=0")
+    serve(18468, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"),
+          b"TLS12-AES256-RSA-OK\n", "AES256-GCM-SHA384:@SECLEVEL=0")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -579,6 +583,7 @@ def main():
               b"ECDHE-RSA" in txt and b"RSA-AES128-GCM-SHA256" in txt and
               b"ECDSA-P256" in txt and b"Ed25519" in txt and
               b"ChaCha20-Poly1305" in txt and b"AES256-GCM-SHA384" in txt and
+              b"TLS1.2-AES256-GCM-SHA384" in txt and
               b"HPACK-Huffman" in txt and b"flow-control" in txt and
               b"POST" in txt and b"redirect" in txt and
               b"cookie" in txt and b"max-time" in txt and b"gzip" in txt, txt[-1000:])
@@ -606,6 +611,14 @@ def main():
         txt = wait_new(b"[CURL] HTTPS OK status=200", body)
         check("TLS1.2 RSA-AES128-GCM fallback (ECDHE olmadan)",
               b"[CURL] HTTPS OK status=200" in txt and body in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18467/")
+        txt = wait_seen(b"TLS12-AES256-ECDHE-OK")
+        check("TLS 1.2 ECDHE-RSA-AES256-GCM-SHA384 (SHA-384 PRF + AES-256-GCM)",
+              b"[CURL] HTTPS OK status=200" in txt and b"TLS12-AES256-ECDHE-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18468/")
+        txt = wait_seen(b"TLS12-AES256-RSA-OK")
+        check("TLS 1.2 RSA-AES256-GCM-SHA384 (SHA-384 PRF + AES-256-GCM)",
+              b"[CURL] HTTPS OK status=200" in txt and b"TLS12-AES256-RSA-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18447/")
         txt = wait_new(b"[CURL] HTTPS OK status=200", b"<HTML>")
         check("TLS 1.3 (X25519 + AES128-GCM-SHA256 + RSA-PSS CertificateVerify)",
