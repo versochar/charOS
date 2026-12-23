@@ -109,7 +109,10 @@ def wait_log(pat, timeout=20.0, count=1):
     end = time.time() + timeout
     while time.time() < end:
         txt = read_ser()
-        if txt.count(pat) >= count: return txt
+        if txt.count(pat) >= count:
+            idx = txt.rfind(pat)
+            if txt.find(b"\n", idx) >= 0:
+                return txt
         if b"TRAP" in txt: break
         time.sleep(0.08)
     return read_ser()
