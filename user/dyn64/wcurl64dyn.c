@@ -85,14 +85,15 @@ static void usage(void) {
            "  -c, --cookie-jar <f> istek sonrasi cerezleri dosyaya yaz\n"
            "  --max-time <sn>    toplam istek zaman asimi (poll tabanli)\n"
            "  --compressed       Accept-Encoding: gzip + gzip yanitini ac\n"
-           "  --ca <dosya>       CA PEM yolu (varsayilan /etc/ssl/certs/ca.pem)\n");
+           "  --ca <dosya>       CA PEM yolu (varsayilan /etc/ssl/certs/ca.pem)\n"
+           "  --crl <dosya>      CRL PEM/DER dosyasi (revocation kontrolu)\n");
 }
 void _start(long argc, char **argv, char **envp)
 {
     (void)envp;
     const char *url = 0, *ca = 0, *method = 0, *body = 0;
     const char *headers[8];
-    const char *cookie_file = 0, *cookie_jar = 0;
+    const char *cookie_file = 0, *cookie_jar = 0, *crl = 0;
     int nh = 0, follow = 0, fail = 0, http2 = 0, compressed = 0, timeout_ms = 0;
     for (long i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -103,7 +104,7 @@ void _start(long argc, char **argv, char **envp)
                    "features: HTTPS, CA/X509, IPv4, GET, POST, headers, redirect, "
                    "chunked, HTTP/2 (HPACK-Huffman, dynamic-table, flow-control, "
                    "PUSH/mux), fail, cookies/jar, max-time/poll, gzip, "
-                   "cert-policy(date/SAN/BC/KU/EKU/NC))\n");
+                   "cert-policy(date/SAN/BC/KU/EKU/NC), CRL)\n");
             u_exit(0);
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             usage(); u_exit(0);
@@ -130,6 +131,9 @@ void _start(long argc, char **argv, char **envp)
         } else if (strcmp(a, "--ca") == 0) {
             if (++i >= argc) { usage(); u_exit(2); }
             ca = argv[i];
+        } else if (strcmp(a, "--crl") == 0) {
+            if (++i >= argc) { usage(); u_exit(2); }
+            crl = argv[i];
         } else if (strcmp(a, "-X") == 0) {
             if (++i >= argc) { usage(); u_exit(2); }
             method = argv[i];
@@ -167,6 +171,7 @@ void _start(long argc, char **argv, char **envp)
     o.cookie_file = cookie_file;
     o.cookie_jar = cookie_jar;
     o.accept_gzip = compressed;
+    o.crl_path = crl;
     int r = https_request(url, ca, &o, out, sizeof(out) - 1, &n);
     if (r != 0) {
         if (r == -13)

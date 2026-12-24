@@ -45,6 +45,7 @@ if [ "$MODE" = "--gui" ]; then
   done
   mcopy -i "$IMG"@@1048576 etc/ssl/certs/ca.pem "::/boot/apps/ca.pem"
   mcopy -i "$IMG"@@1048576 tests/certs/p384-ca.crt "::/boot/apps/p384-ca.pem"
+  mcopy -i "$IMG"@@1048576 tests/certs/crl-server.pem "::/boot/apps/test-crl.pem"
   mcopy -i "$IMG"@@1048576 etc/flatpak/trusted-keys "::/boot/apps/trusted-keys"
   if [ -d build/flatpak ]; then
     for f in build/flatpak/*; do

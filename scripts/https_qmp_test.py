@@ -507,6 +507,10 @@ def main():
                       b"RSAPSS-SHA384-CERT-OK\n")
     serve_tls13_ecdsa(18494, os.path.join(CERTS, "rsapss-sha512-server.crt"), os.path.join(CERTS, "server.key"),
                       b"RSAPSS-SHA512-CERT-OK\n")
+    serve_tls13_ecdsa(18495, os.path.join(CERTS, "crl-good-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"CRL-GOOD-OK\n")
+    serve_tls13_ecdsa(18496, os.path.join(CERTS, "crl-revoked-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"CRL-REVOKED-CERT-OK\n")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -923,6 +927,24 @@ def main():
             t.cmd(f"exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:{port}/")
             txt = wait_seen(marker, timeout=8.0)
             check(label, txt.count(b"[CURL] HTTPS OK status=200") > ok0 and marker in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18496/")
+        txt = wait_seen(b"CRL-REVOKED-CERT-OK", timeout=5.0)
+        check("CRL verilmeden revoked sertifika kabul edilir (revocation opsiyonel)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"CRL-REVOKED-CERT-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/test-crl.pem https://10.0.2.2:18495/")
+        txt = wait_seen(b"CRL-GOOD-OK", timeout=5.0)
+        check("CRL ile revoked olmayan sertifika kabul edilir",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"CRL-GOOD-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/test-crl.pem https://10.0.2.2:18496/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18496/"
+        txt = wait_seen(want, timeout=5.0)
+        check("CRL ile revoked sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/ec-ca.pem https://10.0.2.2:18495/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18495/"
+        txt = wait_seen(want, timeout=5.0)
+        check("gecersiz CRL dosyasi reddedilir (fail-closed)", want in txt, txt[-1200:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

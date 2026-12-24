@@ -605,6 +605,7 @@ struct x509 {
     const u8 *spki; u32 spki_len;
     const u8 *san; u32 san_len;
     const u8 *nc; u32 nc_len;
+    u8 serial[20]; u32 serial_len;
     char cn[64];
     i64 not_before, not_after;
     u32 path_len;
@@ -613,6 +614,15 @@ struct x509 {
     int has_nc, has_eku, has_server_auth;
     int has_pss_params, pss_hash, pss_mgf_hash;
     u32 pss_salt_len;
+};
+struct x509_crl {
+    const u8 *tbs; u32 tbs_len;
+    const u8 *sig; u32 sig_len;
+    const u8 *sig_oid; u32 sig_oid_len;
+    const u8 *issuer; u32 issuer_len;
+    const u8 *revoked; u32 revoked_len;
+    i64 this_update, next_update;
+    int has_this, has_next, has_revoked;
 };
 static int der_tlv(const u8 *p, const u8 *end, u8 *tag, const u8 **val, u32 *len, const u8 **raw, u32 *rawlen) {
     if (p+2>end) return -1;
@@ -865,7 +875,15 @@ static int x509_parse(const u8 *der, u32 len, struct x509 *c) {
         if (der_tlv(q,qe,&tag,&fval,&flen,&fraw,&frawlen)!=0) return -1;
         q+=frawlen;
         if (!seen_ver && tag==0xA0) { seen_ver=1; continue; }
-        if (fld==2) { c->issuer=fraw; c->issuer_len=frawlen; }
+        if (fld==0) {
+            const u8 *sv=fval; u32 svl=flen;
+            while (svl>1 && *sv==0) { sv++; svl--; }
+            if (svl<=sizeof(c->serial)) {
+                for (u32 si=0; si<svl; si++) c->serial[si]=sv[si];
+                c->serial_len=svl;
+            }
+        }
+        else if (fld==2) { c->issuer=fraw; c->issuer_len=frawlen; }
         else if (fld==3) {
             const u8 *vp,*ve,*t1,*t2; u32 vpl,t1l,t2l; u8 vt;
             if (der_tlv(fraw,fraw+frawlen,&vt,&vp,&vpl,0,0)==0 && vt==0x30) {
@@ -898,6 +916,71 @@ static int x509_parse(const u8 *der, u32 len, struct x509 *c) {
                 }
             }
         }
+    }
+    return 0;
+}
+/* Faz 4.31: X.509 CRL (DER) ayrıştırıcı. */
+static int x509_parse_crl(const u8 *der, u32 len, struct x509_crl *c) {
+    for (u32 i = 0; i < sizeof(*c); i++) ((u8 *)c)[i] = 0;
+    const u8 *outer, *tbs_val, *tbs_raw, *alg, *sigbits; u8 tag;
+    const u8 *outer_alg; u32 outer_alg_len;
+    u32 olen, tbslen, tbsrawlen, alglen, sblen;
+    if (der_tlv(der, der + len, &tag, &outer, &olen, 0, 0) != 0 || tag != 0x30)
+        return -1;
+    const u8 *p = outer, *end = outer + olen;
+    if (der_tlv(p, end, &tag, &tbs_val, &tbslen, &tbs_raw, &tbsrawlen) != 0 || tag != 0x30)
+        return -1;
+    c->tbs = tbs_raw; c->tbs_len = tbsrawlen;
+    p += tbsrawlen;
+    if (der_tlv(p, end, &tag, &alg, &alglen, &outer_alg, &outer_alg_len) != 0 || tag != 0x30)
+        return -1;
+    p += outer_alg_len;
+    {
+        const u8 *q = alg, *qe = alg + alglen, *oid; u32 ol;
+        if (der_tlv(q, qe, &tag, &oid, &ol, 0, 0) != 0 || tag != 0x06) return -1;
+        c->sig_oid = oid; c->sig_oid_len = ol;
+    }
+    if (der_tlv(p, end, &tag, &sigbits, &sblen, 0, 0) != 0 || tag != 0x03 || sblen < 2 ||
+        sigbits[0] != 0) return -1;
+    c->sig = sigbits + 1; c->sig_len = sblen - 1;
+    /* TBSCertList */
+    p = tbs_val; end = tbs_val + tbslen;
+    const u8 *v, *raw; u32 vl, rawlen;
+    if (der_tlv(p, end, &tag, &v, &vl, &raw, &rawlen) != 0) return -1;
+    p += rawlen;
+    if (tag == 0x02) { /* optional version INTEGER */
+        if (der_tlv(p, end, &tag, &v, &vl, &raw, &rawlen) != 0) return -1;
+        p += rawlen;
+    }
+    if (tag != 0x30) return -1; /* signature AlgorithmIdentifier */
+    if (!bw_eq(raw, rawlen, outer_alg, outer_alg_len)) return -1;
+    if (der_tlv(p, end, &tag, &v, &vl, &raw, &rawlen) != 0 || tag != 0x30) return -1;
+    c->issuer = raw; c->issuer_len = rawlen; p += rawlen;
+    if (der_tlv(p, end, &tag, &v, &vl, &raw, &rawlen) != 0 ||
+        (tag != 0x17 && tag != 0x18)) return -1;
+    c->this_update = x509_parse_time(v, vl);
+    if (c->this_update < 0) return -1;
+    c->has_this = 1; p += rawlen;
+    if (p < end) {
+        const u8 *v2, *r2; u32 vl2, rl2; u8 t2;
+        if (der_tlv(p, end, &t2, &v2, &vl2, &r2, &rl2) != 0) return -1;
+        if (t2 == 0x17 || t2 == 0x18) {
+            c->next_update = x509_parse_time(v2, vl2);
+            if (c->next_update < 0) return -1;
+            c->has_next = 1; p += rl2;
+        }
+    }
+    if (p < end) {
+        const u8 *v3, *r3; u32 vl3, rl3; u8 t3;
+        if (der_tlv(p, end, &t3, &v3, &vl3, &r3, &rl3) != 0) return -1;
+        if (t3 == 0x30) {
+            c->revoked = v3; c->revoked_len = vl3; c->has_revoked = 1; p += rl3;
+        }
+    }
+    while (p < end) { /* crlExtensions [0] */
+        const u8 *v4, *r4; u32 vl4, rl4; u8 t4;
+        if (der_tlv(p, end, &t4, &v4, &vl4, &r4, &rl4) != 0 || t4 != 0xA0) return -1;
+        p += rl4;
     }
     return 0;
 }
@@ -1700,6 +1783,36 @@ static int pem_next_cert(const u8 *raw, int n, int *pos_io, u8 *out, u32 cap) {
     if (!ended && olen==0) return -1;
     return (int)olen;
 }
+static int pem_next_crl(const u8 *raw, int n, int *pos_io, u8 *out, u32 cap) {
+    const char *beg="-----BEGIN X509 CRL-----";
+    const char *endm="-----END X509 CRL-----";
+    int pos=*pos_io;
+    int blen=(int)strlen(beg), elen=(int)strlen(endm);
+    while (pos + blen <= n) {
+        int ok=1;
+        for (int j=0;j<blen;j++) if (raw[pos+j]!=(u8)beg[j]) { ok=0; break; }
+        if (ok) break;
+        pos++;
+    }
+    if (pos + blen > n) { *pos_io=n; return -1; }
+    pos += blen;
+    u32 olen=0; int val=0,bits=0,ended=0;
+    while (pos<n && olen<cap) {
+        u8 c=raw[pos++];
+        if (c=='-' && pos-1+elen<=n) {
+            int ok=1;
+            for (int j=0;j<elen;j++) if (raw[pos-1+j]!=(u8)endm[j]) { ok=0; break; }
+            if (ok) { pos += elen-1; ended=1; break; }
+        }
+        if (c=='=') break;
+        int v=b64val(c); if (v<0) continue;
+        val=(val<<6)|v; bits+=6;
+        if (bits>=8) { bits-=8; out[olen++]=(u8)(val>>bits); }
+    }
+    *pos_io=pos;
+    if (!ended && olen==0) return -1;
+    return (int)olen;
+}
 static int load_pem_cert(const char *path, u8 *out, u32 cap) {
     int fd=open(path,O_RDONLY);
     if (fd<0) return -1;
@@ -2237,6 +2350,61 @@ static int x509_load_trust_path(const char *ca_path, struct x509 *out, int max) 
     if (n < 0) n = x509_load_trust_file("/boot/apps/ca.pem", out, max);
     return n;
 }
+/* Faz 4.31: CRL dosyasi yukle (PEM X509 CRL veya DER) ve zincirde dogrula. */
+static u8 g_crl_der[4096];
+static int x509_load_crl_file(const char *path, struct x509_crl *out) {
+    int fd=open(path,O_RDONLY);
+    if (fd<0) return -1;
+    static u8 raw[16384];
+    long n=read(fd,raw,sizeof(raw)); close(fd);
+    if (n<=0) return -1;
+    int len=-1;
+    if (raw[0]==0x30) {
+        if ((u64)n > sizeof(g_crl_der)) return -1;
+        for (long i=0;i<n;i++) g_crl_der[i]=raw[i];
+        len=(int)n;
+    } else {
+        int pos=0;
+        len=pem_next_crl(raw,(int)n,&pos,g_crl_der,sizeof(g_crl_der));
+    }
+    if (len<=0) return -1;
+    return x509_parse_crl(g_crl_der,(u32)len,out);
+}
+static int x509_crl_check(const struct x509_crl *crl, const struct x509 *leaf,
+                          const struct x509 *path[], int plen) {
+    if (!crl) return 0;
+    i64 now=x509_now_epoch();
+    if (now<=0) return -1;
+    if (!crl->has_this || !crl->has_next) return -1;
+    if (now < crl->this_update || now > crl->next_update) return -1;
+    const struct x509 *issuer=0;
+    for (int i=1;i<plen;i++)
+        if (bw_eq(crl->issuer,crl->issuer_len,path[i]->subject,path[i]->subject_len)) {
+            issuer=path[i]; break;
+        }
+    if (!issuer) return -1;
+    struct x509 tmp;
+    for (u32 i=0;i<sizeof(tmp);i++) ((u8*)&tmp)[i]=0;
+    tmp.tbs=crl->tbs; tmp.tbs_len=crl->tbs_len;
+    tmp.sig=crl->sig; tmp.sig_len=crl->sig_len;
+    tmp.sig_oid=crl->sig_oid; tmp.sig_oid_len=crl->sig_oid_len;
+    if (x509_verify_signed(&tmp,issuer)!=0) return -1;
+    if (!leaf->serial_len) return -1;
+    if (crl->has_revoked) {
+        const u8 *p=crl->revoked, *end=p+crl->revoked_len;
+        while (p<end) {
+            const u8 *ent, *raw; u32 entl, rawl; u8 tag;
+            if (der_tlv(p,end,&tag,&ent,&entl,&raw,&rawl)!=0 || tag!=0x30) return -1;
+            p += rawl;
+            const u8 *q=ent, *qe=ent+entl, *sv; u32 svl; u8 st;
+            if (der_tlv(q,qe,&st,&sv,&svl,0,0)!=0 || st!=0x02) return -1;
+            while (svl>1 && *sv==0) { sv++; svl--; }
+            if (svl==leaf->serial_len && bw_eq(sv,svl,leaf->serial,leaf->serial_len))
+                return -1;
+        }
+    }
+    return 0;
+}
 /* Faz 4.26: nameConstraints (IP ve DNS) alt agac dogrulamasi. */
 static int x509_ci_eq_n(const u8 *a, const u8 *b, u32 n) {
     for (u32 i = 0; i < n; i++) {
@@ -2306,7 +2474,8 @@ static int x509_nc_check_name(const u8 *nc, u32 nclen, u8 ntag,
     return 1;
 }
 static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, int ninter,
-                             const struct x509 *trust, int ntrust) {
+                             const struct x509 *trust, int ntrust,
+                             const struct x509_crl *crl) {
     const struct x509 *path[X509_MAX_TRUST + X509_MAX_CHAIN];
     int plen = 0;
     const struct x509 *cur = leaf;
@@ -2367,6 +2536,7 @@ static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, 
             }
         }
     }
+    if (crl && x509_crl_check(crl, leaf, path, plen) != 0) return -1;
     return 0;
 }
 
@@ -2602,11 +2772,16 @@ static int tls13_parse_sh(const u8 *body, u32 len, u8 srv_pub[32], u32 *out_ext,
     *out_ext = el;
     return 0;
 }
-static int tls13_connect(int fd, const char *host, const char *ca_path) {
+static int tls13_connect(int fd, const char *host, const char *ca_path, const char *crl_path) {
     static u8 tr[8192]; u32 trlen = 0;
     struct x509 trust[X509_MAX_TRUST];
     int ntrust = x509_load_trust_path(ca_path, trust, X509_MAX_TRUST);
     if (ntrust < 0) return -1;
+    struct x509_crl crl; int have_crl = 0;
+    if (crl_path) {
+        if (x509_load_crl_file(crl_path, &crl) != 0) return -14;
+        have_crl = 1;
+    }
     static u8 chain_der[X509_MAX_CHAIN][X509_MAX_DER];
     struct x509 chain[X509_MAX_CHAIN];
     struct x509 srv;
@@ -2785,7 +2960,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
             }
             if (nchain == 0 || pos != list_end) return -25;
             if (x509_verify_chain(&chain[0], nchain > 1 ? &chain[1] : &chain[0],
-                                  nchain - 1, trust, ntrust) != 0) return -14;
+                                  nchain - 1, trust, ntrust,
+                                  have_crl ? &crl : 0) != 0) return -14;
             if (!x509_host_match(&chain[0], host)) return -15;
             srv = chain[0];
             got_cert = 1;
@@ -2877,10 +3053,15 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
     return 0;
 }
 
-static int tls_connect12(int fd, const char *host, const char *ca_path) {
+static int tls_connect12(int fd, const char *host, const char *ca_path, const char *crl_path) {
     struct x509 trust[X509_MAX_TRUST];
     int ntrust = x509_load_trust_path(ca_path, trust, X509_MAX_TRUST);
     if (ntrust < 0) return -1;
+    struct x509_crl crl; int have_crl = 0;
+    if (crl_path) {
+        if (x509_load_crl_file(crl_path, &crl) != 0) return -14;
+        have_crl = 1;
+    }
     static u8 chain_der[X509_MAX_CHAIN][X509_MAX_DER];
     struct x509 chain[X509_MAX_CHAIN];
     struct x509 srv;
@@ -3028,7 +3209,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     }
     if (!got_sh || got_cert<=0 || nchain<=0) return -12;
     if (x509_verify_chain(&chain[0], nchain>1 ? &chain[1] : &chain[0],
-                          nchain-1, trust, ntrust)!=0) return -14;
+                          nchain-1, trust, ntrust, have_crl ? &crl : 0)!=0) return -14;
     if (!x509_host_match(&chain[0],host)) return -15;
     srv=chain[0];
     const u8 *sn=0; u32 snl=0, se=0;
@@ -4468,7 +4649,7 @@ int https_gunzip(const u8 *in, u32 inlen, u8 *out, u32 cap, u32 *outlen) {
     return 0;
 }
 
-static int https_one(const char *url, const char *ca_path,
+static int https_one(const char *url, const char *ca_path, const char *crl_path,
                      const char *method, const char *body, u32 bodylen,
                      const char *const *headers, int nheaders,
                      char *out, u32 cap, u32 *outlen, int *status,
@@ -4490,7 +4671,7 @@ static int https_one(const char *url, const char *ca_path,
     }
     u_fcntl(fd, F_SETFL, O_NONBLOCK);
     g_tls_h2_offer = want_h2; g_tls_h2_alpn = 0;
-    int rc = tls13_connect(fd, host, ca_path);
+    int rc = tls13_connect(fd, host, ca_path, crl_path);
     if (rc == -100) {
         close(fd);
         fd = (int)socket(AF_INET, SOCK_STREAM, 0);
@@ -4500,7 +4681,7 @@ static int https_one(const char *url, const char *ca_path,
             g_https_timed_out = 1; close(fd); return -13;
         }
         u_fcntl(fd, F_SETFL, O_NONBLOCK);
-        rc = tls_connect12(fd, host, ca_path);
+        rc = tls_connect12(fd, host, ca_path, crl_path);
     }
     if (rc != 0) { close(fd); return g_https_timed_out ? -13 : rc; }
     if (want_h2 && g_tls_h2_alpn) {
@@ -4599,7 +4780,7 @@ static int https_request_impl(const char *url, const char *ca_path,
     int status = -1;
     for (int hop = 0; ; hop++) {
         u32 got = 0;
-        int rc = https_one(cur, ca_path, method, body, bodylen,
+        int rc = https_one(cur, ca_path, opt ? opt->crl_path : 0, method, body, bodylen,
                            opt ? opt->headers : 0, opt ? opt->nheaders : 0,
                            out, cap, &got, &status, opt ? opt->http2 : 0,
                            opt ? opt->accept_gzip : 0);

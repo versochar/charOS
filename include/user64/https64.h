@@ -18,6 +18,7 @@ struct https_req_opts {
     const char *cookie_file; /* -b: Netscape cookie dosyasi veya "ad=deger" */
     const char *cookie_jar;  /* -c: cikis Netscape cookie dosyasi */
     int accept_gzip;         /* --compressed: Accept-Encoding: gzip */
+    const char *crl_path;    /* --crl: PEM/DER CRL dosyasi (revocation kontrolu) */
 };
 
 int https_request(const char *url, const char *ca_path,
