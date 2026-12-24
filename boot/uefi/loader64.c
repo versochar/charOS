@@ -176,7 +176,7 @@ static int pack_dir_entries(EFI_FILE_PROTOCOL *root, const CHAR16 *dpath,
     UINT8 dbuf[1024];
     UINTN off = *off_io;
     int count = *count_io;
-    for (int guard = 0; guard < 128 && count < max_entries; guard++) {
+    for (int guard = 0; guard < 256 && count < max_entries; guard++) {
         UINTN dsz = sizeof(dbuf);
         mem_zero(dbuf, sizeof(dbuf));
         if (EFI_ERROR(dir->Read(dir, &dsz, dbuf)) || dsz == 0) break;
@@ -461,7 +461,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
                 /* /boot/apps dizinini de pakete ekle (disk ELF/blob uygulamalari) */
                 {
                     static const CHAR16 apath[] = {'\\','b','o','o','t','\\','a','p','p','s',0};
-                    (void)pack_dir_entries(root, apath, "apps/", pack, &off, &count, 96);
+                    (void)pack_dir_entries(root, apath, "apps/", pack, &off, &count, 192);
                 }
                 hdr[1] = (UINT32)count;
                 hdr[3] = (UINT32)off;

@@ -2601,7 +2601,338 @@ static int ed25519_verify(const u8 *msg, u32 mlen, const u8 *sig, u32 siglen,
     if (ed_encode(&sum,enc)!=0) return -1;
     return memcmp(enc,sig,32)==0 ? 0 : -1;
 }
+/* ---- Faz 4.35: SHAKE-256 (Ed448 icin) ---- */
+static const u64 KECCAK_RC[24]={
+    0x0000000000000001ULL,0x0000000000008082ULL,0x800000000000808aULL,0x8000000080008000ULL,
+    0x000000000000808bULL,0x0000000080000001ULL,0x8000000080008081ULL,0x8000000000008009ULL,
+    0x000000000000008aULL,0x0000000000000088ULL,0x0000000080008009ULL,0x000000008000000aULL,
+    0x000000008000808bULL,0x800000000000008bULL,0x8000000000008089ULL,0x8000000000008003ULL,
+    0x8000000000008002ULL,0x8000000000000080ULL,0x000000000000800aULL,0x800000008000000aULL,
+    0x8000000080008081ULL,0x8000000000008080ULL,0x0000000080000001ULL,0x8000000080008008ULL};
+static const u8 KECCAK_ROT[25]={
+    0,1,62,28,27, 36,44,6,55,20, 3,10,43,25,39, 41,45,15,21,8, 18,2,61,56,14};
+static void keccak_f1600(u64 st[25]) {
+    for (int round = 0; round < 24; round++) {
+        u64 C[5], D[5], B[25];
+        for (int x = 0; x < 5; x++) C[x] = st[x] ^ st[x+5] ^ st[x+10] ^ st[x+15] ^ st[x+20];
+        for (int x = 0; x < 5; x++) D[x] = C[(x+4)%5] ^ ((C[(x+1)%5] << 1) | (C[(x+1)%5] >> 63));
+        for (int y = 0; y < 5; y++) for (int x = 0; x < 5; x++) st[x+5*y] ^= D[x];
+        for (int y = 0; y < 5; y++) for (int x = 0; x < 5; x++) {
+            int idx = x + 5*y;
+            int nx = y, ny = (2*x + 3*y) % 5;
+            int n = KECCAK_ROT[idx];
+            u64 v = st[idx];
+            B[nx+5*ny] = n ? ((v << n) | (v >> (64-n))) : v;
+        }
+        for (int y = 0; y < 5; y++) for (int x = 0; x < 5; x++) {
+            int idx = x + 5*y;
+            st[idx] = B[idx] ^ (~B[((x+1)%5)+5*y] & B[((x+2)%5)+5*y]);
+        }
+        st[0] ^= KECCAK_RC[round];
+    }
+}
+struct shake_ctx { u64 st[25]; u8 buf[136]; u32 pos; };
+static void shake_init(struct shake_ctx *c) {
+    for (int i = 0; i < 25; i++) c->st[i] = 0;
+    c->pos = 0;
+}
+static void shake_absorb_block(struct shake_ctx *c, const u8 *in) {
+    for (int i = 0; i < 17; i++) {
+        u64 lane = 0;
+        for (int j = 7; j >= 0; j--) lane = (lane << 8) | in[i*8+j];
+        c->st[i] ^= lane;
+    }
+    keccak_f1600(c->st);
+}
+static void shake_update(struct shake_ctx *c, const u8 *in, u32 len) {
+    while (len) {
+        u32 take = 136 - c->pos;
+        if (take > len) take = len;
+        for (u32 i = 0; i < take; i++) c->buf[c->pos+i] = in[i];
+        c->pos += take; in += take; len -= take;
+        if (c->pos == 136) { shake_absorb_block(c, c->buf); c->pos = 0; }
+    }
+}
+static void shake_final(struct shake_ctx *c, u8 *out, u32 outlen) {
+    for (u32 i = c->pos; i < 136; i++) c->buf[i] = 0;
+    c->buf[c->pos] ^= 0x1F;
+    c->buf[135] ^= 0x80;
+    shake_absorb_block(c, c->buf);
+    u32 done = 0;
+    while (done < outlen) {
+        u32 take = 136;
+        if (take > outlen - done) take = outlen - done;
+        for (u32 i = 0; i < take; i++) {
+            u32 o = done + i;
+            out[o] = (u8)(c->st[o >> 3] >> ((o & 7) * 8));
+        }
+        done += take;
+        if (done < outlen) keccak_f1600(c->st);
+    }
+}
+static void shake256_buf(const u8 *in, u32 inlen, u8 *out, u32 outlen) {
+    struct shake_ctx c; shake_init(&c); shake_update(&c, in, inlen); shake_final(&c, out, outlen);
+}
+
+/* ---- Faz 4.35: Ed448 (Goldilocks) dogrulama ---- */
+static const u32 ED448_P[14] = {
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xfffffffeu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu
+};
+static const u32 ED448_PM2[14] = {
+    0xfffffffdu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xfffffffeu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu
+};
+static const u32 ED448_L[14] = {
+    0xab5844f3u,0x2378c292u,0x8dc58f55u,0x216cc272u,
+    0xaed63690u,0xc44edb49u,0x7cca23e9u,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0x3fffffffu
+};
+static const u32 ED448_D[14] = {
+    0xffff6756u,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xfffffffeu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu
+};
+static const u32 ED448_GX[14] = {
+    0xc70cc05eu,0x2626a82bu,0x8b00938eu,0x433b80e1u,
+    0x2ab66511u,0x12ae1af7u,0xa3d3a464u,0xea6de324u,
+    0x470f1767u,0x9e146570u,0x22bf36dau,0x221d15a6u,
+    0x6bed0dedu,0x4f1970c6u
+};
+static const u32 ED448_GY[14] = {
+    0xf230fa14u,0x9808795bu,0x4ed7c8adu,0xfdbd132cu,
+    0xe67c39c4u,0x3ad3ff1cu,0x05a0c2d7u,0x87789c1eu,
+    0x6ca39840u,0x4bea7373u,0x56c9c762u,0x88762037u,
+    0x6eb6bc24u,0x693f4671u
+};
+static const u32 ED448_EXP[14] = {
+    0x00000000u,0x00000000u,0x00000000u,0x00000000u,
+    0x00000000u,0x00000000u,0xc0000000u,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0x3fffffffu
+};
+static void bn14_set(bn *x, const u32 l[14]) {
+    bn_zero(x);
+    for (int i = 0; i < 14; i++) x->a[i] = l[i];
+}
+static void bn14_copy(bn *out, const bn *in) {
+    bn_zero(out);
+    for (int i = 0; i < 14; i++) out->a[i] = in->a[i];
+}
+static int bn14_is_zero(const bn *x) {
+    for (int i = 0; i < 14; i++) if (x->a[i]) return 0;
+    return 1;
+}
+static int bn14_cmp(const bn *a, const bn *b) { return bn_cmp_n(a, b->a, 14); }
+static void bn14_sub_raw(bn *out, const bn *a, const u32 *m) {
+    u64 borrow = 0;
+    for (int i = 0; i < 14; i++) {
+        u64 d = (u64)a->a[i] - (u64)m[i] - borrow;
+        out->a[i] = (u32)d;
+        borrow = (d >> 32) & 1ULL;
+    }
+    for (int i = 14; i < BN_L; i++) out->a[i] = 0;
+}
+static void f448_add(bn *out, const bn *a, const bn *b) {
+    static bn t, r;
+    bn_zero(&t);
+    u64 carry = 0;
+    for (int i = 0; i < 14; i++) {
+        u64 s2 = (u64)a->a[i] + (u64)b->a[i] + carry;
+        t.a[i] = (u32)s2; carry = s2 >> 32;
+    }
+    if (carry || bn_cmp_n(&t, ED448_P, 14) >= 0) {
+        bn14_sub_raw(&r, &t, ED448_P); bn14_copy(out, &r);
+    } else bn14_copy(out, &t);
+}
+static void f448_sub(bn *out, const bn *a, const bn *b) {
+    static bn t;
+    bn_zero(&t);
+    u64 borrow = 0;
+    for (int i = 0; i < 14; i++) {
+        u64 d = (u64)a->a[i] - (u64)b->a[i] - borrow;
+        t.a[i] = (u32)d; borrow = (d >> 32) & 1ULL;
+    }
+    if (borrow) {
+        u64 carry = 0;
+        for (int i = 0; i < 14; i++) {
+            u64 s2 = (u64)t.a[i] + (u64)ED448_P[i] + carry;
+            t.a[i] = (u32)s2; carry = s2 >> 32;
+        }
+    }
+    bn14_copy(out, &t);
+}
+static void f448_mul(bn *out, const bn *a, const bn *b) { bn_mulmod(a, b, ED448_P, 14, out); }
+static void f448_sqr(bn *out, const bn *a) { f448_mul(out, a, a); }
+static void f448_dbl(bn *out, const bn *a) { f448_add(out, a, a); }
+static void bn14_pow_mod(bn *out, const bn *base, const u32 *exp, const u32 *mod) {
+    static bn res, b, tmp;
+    bn_zero(&res); res.a[0] = 1;
+    bn14_copy(&b, base);
+    for (int bit = 447; bit >= 0; bit--) {
+        bn_mulmod(&res, &res, mod, 14, &tmp); bn14_copy(&res, &tmp);
+        if ((exp[bit >> 5] >> (bit & 31)) & 1u) {
+            bn_mulmod(&res, &b, mod, 14, &tmp); bn14_copy(&res, &tmp);
+        }
+    }
+    bn14_copy(out, &res);
+}
+typedef struct { bn x, y, z, t; } ed448_pt;
+static void ed448_add(ed448_pt *out, const ed448_pt *P, const ed448_pt *Q) {
+    static bn A, B, C, D, E, F, G, H, tmp, tmp2;
+    f448_sub(&tmp, &P->y, &P->x); f448_sub(&tmp2, &Q->y, &Q->x); f448_mul(&A, &tmp, &tmp2);
+    f448_add(&tmp, &P->y, &P->x); f448_add(&tmp2, &Q->y, &Q->x); f448_mul(&B, &tmp, &tmp2);
+    bn14_set(&tmp, ED448_D); f448_dbl(&tmp, &tmp);
+    /* C = T1 * (2d) * T2 */
+    f448_mul(&C, &P->t, &tmp); f448_mul(&C, &C, &Q->t);
+    f448_mul(&D, &P->z, &Q->z); f448_dbl(&D, &D);
+    f448_sub(&E, &B, &A);
+    f448_sub(&F, &D, &C);
+    f448_add(&G, &D, &C);
+    f448_sub(&tmp, &P->y, &P->x); f448_add(&tmp2, &Q->y, &Q->x); f448_mul(&H, &tmp, &tmp2);
+    f448_add(&tmp, &P->y, &P->x); f448_sub(&tmp2, &Q->y, &Q->x); f448_mul(&tmp, &tmp, &tmp2);
+    f448_add(&H, &H, &tmp);
+    f448_mul(&out->x, &E, &F);
+    f448_mul(&out->y, &G, &H);
+    f448_mul(&out->z, &F, &G);
+    f448_mul(&out->t, &E, &H);
+}
+static void ed448_scalar_mul(ed448_pt *out, const bn *k, const ed448_pt *pt) {
+    static ed448_pt res, tmp;
+    bn_zero(&res.x); bn_zero(&res.y); bn_zero(&res.z); bn_zero(&res.t);
+    res.y.a[0] = 1; res.z.a[0] = 1;
+    for (int bit = 447; bit >= 0; bit--) {
+        ed448_add(&tmp, &res, &res); res = tmp;
+        if ((k->a[bit >> 5] >> (bit & 31)) & 1u) {
+            ed448_add(&tmp, &res, pt); res = tmp;
+        }
+    }
+    *out = res;
+}
+static int ed448_decode(const u8 enc[57], ed448_pt *out) {
+    if ((enc[56] & 0x7F) != 0) return -1;
+    int sign = (enc[56] >> 7) & 1;
+    u8 tmp_enc[57];
+    for (int i = 0; i < 57; i++) tmp_enc[i] = enc[i];
+    tmp_enc[56] &= 0x7F;
+    static bn y, y2, u, v, dy2, ratio, x, inv_v, one, tt;
+    bn_zero(&one); one.a[0] = 1;
+    bn_from_be(tmp_enc, 0, &y); /* once sifirla */
+    {
+        bn_zero(&y);
+        /* little-endian 57 bayt: bn_from_be ile ayni degeri kur */
+        for (int i = 56; i >= 0; i--) {
+            u32 carry = tmp_enc[i];
+            for (int j = 0; j < BN_L; j++) {
+                u64 cur = ((u64)y.a[j] << 8) | carry;
+                y.a[j] = (u32)cur; carry = (u32)(cur >> 32);
+            }
+        }
+    }
+    if (bn_cmp_n(&y, ED448_P, 14) >= 0) return -1;
+    f448_sqr(&y2, &y);
+    f448_sub(&u, &one, &y2);
+    bn14_set(&dy2, ED448_D); f448_mul(&dy2, &dy2, &y2);
+    f448_sub(&v, &one, &dy2);
+    bn14_pow_mod(&inv_v, &v, ED448_PM2, ED448_P);
+    f448_mul(&ratio, &u, &inv_v);
+    bn14_pow_mod(&x, &ratio, ED448_EXP, ED448_P);
+    f448_sqr(&tt, &x);
+    if (bn14_cmp(&tt, &ratio) != 0) return -1;
+    if (((x.a[0] & 1) != (u32)sign)) {
+        if (bn14_is_zero(&x)) return -1;
+        bn14_sub_raw(&tt, &x, ED448_P); /* tt = x-P (negatif) -> p-x: */
+        static bn negx;
+        bn_zero(&negx); u64 borrow = 0;
+        for (int i = 0; i < 14; i++) {
+            u64 dd = (u64)ED448_P[i] - (u64)x.a[i] - borrow;
+            negx.a[i] = (u32)dd; borrow = (dd >> 32) & 1ULL;
+        }
+        bn14_copy(&x, &negx);
+        (void)tt;
+    }
+    bn14_copy(&out->x, &x);
+    bn14_copy(&out->y, &y);
+    bn_zero(&out->z); out->z.a[0] = 1;
+    f448_mul(&out->t, &x, &y);
+    return 0;
+}
+static void bn_reduce_mod_l(bn *x) {
+    static bn rem;
+    bn_zero(&rem);
+    for (int bit = 911; bit >= 0; bit--) {
+        u32 carry = (x->a[bit >> 5] >> (bit & 31)) & 1u;
+        for (int i = 0; i < 14; i++) {
+            u32 nc = rem.a[i] >> 31;
+            rem.a[i] = (rem.a[i] << 1) | carry; carry = nc;
+        }
+        if (bn_cmp_n(&rem, ED448_L, 14) >= 0) {
+            static bn tmp;
+            bn14_sub_raw(&tmp, &rem, ED448_L); bn14_copy(&rem, &tmp);
+        }
+    }
+    bn14_copy(x, &rem);
+}
+static int ed448_verify(const u8 *msg, u32 mlen, const u8 *sig, u32 siglen,
+                        const u8 *pub, u32 publen) {
+    if (!msg || !sig || !pub || siglen != 114 || publen != 57) return -1;
+    static bn S;
+    bn_zero(&S);
+    for (int i = 56; i >= 0; i--) {
+        u32 carry = sig[57+i];
+        for (int j = 0; j < BN_L; j++) {
+            u64 cur = ((u64)S.a[j] << 8) | carry;
+            S.a[j] = (u32)cur; carry = (u32)(cur >> 32);
+        }
+    }
+    for (int i = 14; i < BN_L; i++) if (S.a[i]) return -1;
+    if (bn_cmp_n(&S, ED448_L, 14) >= 0) return -1;
+    static ed448_pt A, R, SB, kA, RHS, tmp;
+    if (ed448_decode(pub, &A) != 0) return -1;
+    if (ed448_decode(sig, &R) != 0) return -1;
+    static u8 hbuf[114];
+    {
+        struct shake_ctx c; shake_init(&c);
+        static const u8 dom[10] = {'S','i','g','E','d','4','4','8',0,0};
+        shake_update(&c, dom, 10);
+        shake_update(&c, sig, 57);
+        shake_update(&c, pub, 57);
+        shake_update(&c, msg, mlen);
+        shake_final(&c, hbuf, 114);
+    }
+    static bn kbn;
+    bn_zero(&kbn);
+    for (int i = 113; i >= 0; i--) {
+        u32 carry = hbuf[i];
+        for (int j = 0; j < BN_L; j++) {
+            u64 cur = ((u64)kbn.a[j] << 8) | carry;
+            kbn.a[j] = (u32)cur; carry = (u32)(cur >> 32);
+        }
+    }
+    bn_reduce_mod_l(&kbn);
+    static ed448_pt Bpt;
+    bn14_set(&Bpt.x, ED448_GX); bn14_set(&Bpt.y, ED448_GY);
+    bn_zero(&Bpt.z); Bpt.z.a[0] = 1;
+    f448_mul(&Bpt.t, &Bpt.x, &Bpt.y);
+    ed448_scalar_mul(&SB, &S, &Bpt);
+    ed448_scalar_mul(&kA, &kbn, &A);
+    ed448_add(&RHS, &R, &kA);
+    static bn lhs1, lhs2;
+    f448_mul(&lhs1, &SB.x, &RHS.z);
+    f448_mul(&lhs2, &RHS.x, &SB.z);
+    if (bn14_cmp(&lhs1, &lhs2) != 0) return -1;
+    f448_mul(&lhs1, &SB.y, &RHS.z);
+    f448_mul(&lhs2, &RHS.y, &SB.z);
+    return bn14_cmp(&lhs1, &lhs2) == 0 ? 0 : -1;
+}
 static const u8 OID_ED25519[3]={0x2b,0x65,0x70};
+static const u8 OID_ED448[3]={0x2b,0x65,0x71};
 static int x509_ed_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     const u8 *p=c->spki, *end=p+c->spki_len, *v, *alg, *bs;
     u32 vl, alglen, bsl; u8 tag;
@@ -2619,6 +2950,22 @@ static int x509_ed_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     return 0;
 }
 
+static int x509_ed448_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
+    const u8 *p=c->spki, *end=p+c->spki_len, *v, *alg, *bs;
+    u32 vl, alglen, bsl; u8 tag;
+    if (der_tlv(p,end,&tag,&v,&vl,0,0)!=0 || tag!=0x30) return -1;
+    p=v; end=v+vl;
+    if (der_tlv(p,end,&tag,&alg,&alglen,0,0)!=0 || tag!=0x30) return -1;
+    p=alg+alglen;
+    const u8 *q=alg, *qe=alg+alglen, *oid; u32 oidlen;
+    if (der_tlv(q,qe,&tag,&oid,&oidlen,0,0)!=0 || tag!=0x06) return -1;
+    if (!bw_eq(oid,oidlen,OID_ED448,sizeof(OID_ED448))) return -1;
+    if (der_tlv(p,end,&tag,&bs,&bsl,0,0)!=0 || tag!=0x03 || bsl<2 || bs[0]!=0)
+        return -1;
+    if (bsl-1 != 57) return -1;
+    *pub=bs+1; *publen=57;
+    return 0;
+}
 /* Faz 4.20: coklu PEM guven deposu + tam sertifika zinciri dogrulamasi. */
 static int x509_verify_signed(const struct x509 *child, const struct x509 *issuer) {
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA256_RSA, sizeof(OID_SHA256_RSA)) ||
@@ -2656,6 +3003,12 @@ static int x509_verify_signed(const struct x509 *child, const struct x509 *issue
         if (x509_ed_pubkey(issuer, &pub, &publen) != 0) return -1;
         return ed25519_verify(child->tbs, child->tbs_len,
                               child->sig, child->sig_len, pub, publen);
+    }
+    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ED448, sizeof(OID_ED448))) {
+        const u8 *pub=0; u32 publen=0;
+        if (x509_ed448_pubkey(issuer, &pub, &publen) != 0) return -1;
+        return ed448_verify(child->tbs, child->tbs_len,
+                            child->sig, child->sig_len, pub, publen);
     }
     return -1;
 }
@@ -3389,13 +3742,14 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
         ext[el++] = 0; ext[el++] = 0x0a; ext[el++] = 0; ext[el++] = 6;
         ext[el++] = 0; ext[el++] = 4; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 0x17;
-        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 20;
-        ext[el++] = 0; ext[el++] = 18; ext[el++] = 0x08; ext[el++] = 0x04;
+        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 22;
+        ext[el++] = 0; ext[el++] = 20; ext[el++] = 0x08; ext[el++] = 0x04;
         ext[el++] = 0x08; ext[el++] = 0x05; ext[el++] = 0x08; ext[el++] = 0x06;
         ext[el++] = 0x06; ext[el++] = 0x03;
         ext[el++] = 0x04; ext[el++] = 0x01; ext[el++] = 0x05; ext[el++] = 0x01;
         ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x05; ext[el++] = 0x03;
         ext[el++] = 0x08; ext[el++] = 0x07;
+        ext[el++] = 0x08; ext[el++] = 0x08;
         ext[el++] = 0; ext[el++] = 5; ext[el++] = 0; ext[el++] = 5;
         ext[el++] = 1; ext[el++] = 0; ext[el++] = 0; ext[el++] = 0; ext[el++] = 0;
         ext[el++] = 0; ext[el++] = 0x33; ext[el++] = 0; ext[el++] = 38;
@@ -3555,7 +3909,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
             u32 siglen = ((u32)stream[6] << 8) | stream[7];
             if (siglen != mlen - 4) return -27;
             if (scheme != 0x0804 && scheme != 0x0805 && scheme != 0x0806 &&
-                scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0603 && scheme != 0x0807) return -27;
+                scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0603 && scheme != 0x0807 &&
+                scheme != 0x0808) return -27;
             u8 cvh[48]; tls13_hash(is384, tr, trlen, cvh);
             u8 signedbuf[64 + 33 + 1 + 48]; u32 so = 0;
             for (int i = 0; i < 64; i++) signedbuf[so++] = 0x20;
@@ -3583,6 +3938,11 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
                 const u8 *ep; u32 epl = 0;
                 if (x509_ec_pubkey(&srv, &ep, &epl) != 0) return -16;
                 if (ecdsa_p521_verify_sha512(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
+                    return -28;
+            } else if (scheme == 0x0808) {
+                const u8 *ep; u32 epl = 0;
+                if (x509_ed448_pubkey(&srv, &ep, &epl) != 0) return -16;
+                if (ed448_verify(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
                     return -28;
             } else {
                 const u8 *ep; u32 epl = 0;

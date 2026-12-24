@@ -524,6 +524,12 @@ def main():
                       b"P521-LEAF-CV-OK\n")
     serve_tls13_ecdsa(18505, os.path.join(CERTS, "p521-full-leaf.crt"), os.path.join(CERTS, "p521-server.key"),
                       b"P521-FULL-CHAIN-OK\n")
+    serve_tls13_ecdsa(18506, os.path.join(CERTS, "ed448-ca-rsa.crt"), os.path.join(CERTS, "server.key"),
+                      b"ED448-CA-RSA-OK\n")
+    serve_tls13_ecdsa(18507, os.path.join(CERTS, "ed448-ec-ca-leaf.crt"), os.path.join(CERTS, "ed448-server.key"),
+                      b"ED448-LEAF-CV-OK\n")
+    serve_tls13_ecdsa(18508, os.path.join(CERTS, "ed448-full-leaf.crt"), os.path.join(CERTS, "ed448-server.key"),
+                      b"ED448-FULL-CHAIN-OK\n")
     CRL_HTTP = {"test": 0, "missing": 0}
     class CrlHandler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1065,6 +1071,21 @@ def main():
         txt = wait_seen(b"P521-FULL-CHAIN-OK", timeout=5.0)
         check("P-521 kok -> P-521 yaprak tam zincir + CertificateVerify",
               txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"P521-FULL-CHAIN-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ed448-ca.pem https://10.0.2.2:18506/")
+        txt = wait_seen(b"ED448-CA-RSA-OK", timeout=5.0)
+        check("Ed448 CA sertifika imzasi (RSA leaf)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"ED448-CA-RSA-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ec-ca.pem https://10.0.2.2:18507/")
+        txt = wait_seen(b"ED448-LEAF-CV-OK", timeout=5.0)
+        check("TLS 1.3 Ed448 CertificateVerify (0x0808)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"ED448-LEAF-CV-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ed448-ca.pem https://10.0.2.2:18508/")
+        txt = wait_seen(b"ED448-FULL-CHAIN-OK", timeout=5.0)
+        check("Ed448 kok -> Ed448 yaprak tam zincir + CertificateVerify",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"ED448-FULL-CHAIN-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)
