@@ -493,6 +493,14 @@ def main():
                       b"ECDSA-SHA384-CERT-OK\n")
     serve_tls13_ecdsa(18485, os.path.join(CERTS, "ecdsa-sha512-server.crt"), os.path.join(CERTS, "server.key"),
                       b"ECDSA-SHA512-CERT-OK\n")
+    serve_tls13_ecdsa(18486, os.path.join(CERTS, "p384-ca-rsa-sha384.crt"), os.path.join(CERTS, "server.key"),
+                      b"P384-CA-RSA-SHA384-OK\n")
+    serve_tls13_ecdsa(18487, os.path.join(CERTS, "p384-ca-rsa-sha512.crt"), os.path.join(CERTS, "server.key"),
+                      b"P384-CA-RSA-SHA512-OK\n")
+    serve_tls13_ecdsa(18488, os.path.join(CERTS, "p384-ec-ca-leaf.crt"), os.path.join(CERTS, "p384-server.key"),
+                      b"P384-LEAF-CV-OK\n")
+    serve_tls13_ecdsa(18489, os.path.join(CERTS, "p384-full-leaf.crt"), os.path.join(CERTS, "p384-server.key"),
+                      b"P384-FULL-CHAIN-OK\n")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -856,6 +864,22 @@ def main():
         txt = wait_seen(b"ECDSA-SHA512-CERT-OK")
         check("ECDSA P-256 SHA512 sertifika imzasi kabul edilir",
               b"[CURL] HTTPS OK status=200" in txt and b"ECDSA-SHA512-CERT-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/p384-ca.pem https://10.0.2.2:18486/")
+        txt = wait_seen(b"P384-CA-RSA-SHA384-OK")
+        check("P-384 CA + ECDSA-SHA384 sertifika imzasi (RSA leaf)",
+              b"[CURL] HTTPS OK status=200" in txt and b"P384-CA-RSA-SHA384-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/p384-ca.pem https://10.0.2.2:18487/")
+        txt = wait_seen(b"P384-CA-RSA-SHA512-OK")
+        check("P-384 CA + ECDSA-SHA512 sertifika imzasi (RSA leaf)",
+              b"[CURL] HTTPS OK status=200" in txt and b"P384-CA-RSA-SHA512-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ec-ca.pem https://10.0.2.2:18488/")
+        txt = wait_seen(b"P384-LEAF-CV-OK")
+        check("TLS 1.3 ECDSA P-384 CertificateVerify (ecdsa_secp384r1_sha384)",
+              b"[CURL] HTTPS OK status=200" in txt and b"P384-LEAF-CV-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/p384-ca.pem https://10.0.2.2:18489/")
+        txt = wait_seen(b"P384-FULL-CHAIN-OK")
+        check("P-384 kok -> P-384 yaprak tam zincir + CertificateVerify",
+              b"[CURL] HTTPS OK status=200" in txt and b"P384-FULL-CHAIN-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

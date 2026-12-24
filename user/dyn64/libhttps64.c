@@ -1232,8 +1232,308 @@ static int p256_ecdh_shared(const u8 priv[32], const u8 peer[65], u8 out[32]) {
     for (int i = 0; i < 32; i++) out[i] = xb[i];
     return 0;
 }
+/* ---- Faz 4.28: ECDSA P-384 (secp384r1) dogrulama ---- */
+static const u32 P384_P[12] = {
+    0xffffffffu,0x00000000u,0x00000000u,0xffffffffu,
+    0xfffffffeu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu
+};
+static const u32 P384_PM2[12] = {
+    0xfffffffdu,0x00000000u,0x00000000u,0xffffffffu,
+    0xfffffffeu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu
+};
+static const u32 P384_N[12] = {
+    0xccc52973u,0xecec196au,0x48b0a77au,0x581a0db2u,
+    0xf4372ddfu,0xc7634d81u,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu
+};
+static const u32 P384_NM2[12] = {
+    0xccc52971u,0xecec196au,0x48b0a77au,0x581a0db2u,
+    0xf4372ddfu,0xc7634d81u,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu
+};
+static const u32 P384_B[12] = {
+    0xd3ec2aefu,0x2a85c8edu,0x8a2ed19du,0xc656398du,
+    0x5013875au,0x0314088fu,0xfe814112u,0x181d9c6eu,
+    0xe3f82d19u,0x988e056bu,0xe23ee7e4u,0xb3312fa7u
+};
+static const u32 P384_GX[12] = {
+    0x72760ab7u,0x3a545e38u,0xbf55296cu,0x5502f25du,
+    0x82542a38u,0x59f741e0u,0x8ba79b98u,0x6e1d3b62u,
+    0xf320ad74u,0x8eb1c71eu,0xbe8b0537u,0xaa87ca22u
+};
+static const u32 P384_GY[12] = {
+    0x90ea0e5fu,0x7a431d7cu,0x1d7e819du,0x0a60b1ceu,
+    0xb5f0b8c0u,0xe9da3113u,0x289a147cu,0xf8f41dbdu,
+    0x9292dc29u,0x5d9e98bfu,0x96262c6fu,0x3617de4au
+};
+static void bn12_set(bn *x, const u32 l[12]) {
+    bn_zero(x);
+    for (int i = 0; i < 12; i++) x->a[i] = l[i];
+}
+static void bn12_copy(bn *out, const bn *in) {
+    bn_zero(out);
+    for (int i = 0; i < 12; i++) out->a[i] = in->a[i];
+}
+static int bn12_is_zero(const bn *x) {
+    for (int i = 0; i < 12; i++) if (x->a[i]) return 0;
+    return 1;
+}
+static int bn12_cmp(const bn *a, const bn *b) { return bn_cmp_n(a, b->a, 12); }
+static void bn12_sub_raw(bn *out, const bn *a, const u32 *m) {
+    u64 borrow = 0;
+    for (int i = 0; i < 12; i++) {
+        u64 d = (u64)a->a[i] - (u64)m[i] - borrow;
+        out->a[i] = (u32)d;
+        borrow = (d >> 32) & 1ULL;
+    }
+    for (int i = 12; i < BN_L; i++) out->a[i] = 0;
+}
+static void f384_add(bn *out, const bn *a, const bn *b) {
+    static bn t, r;
+    bn_zero(&t);
+    u64 carry = 0;
+    for (int i = 0; i < 12; i++) {
+        u64 s = (u64)a->a[i] + (u64)b->a[i] + carry;
+        t.a[i] = (u32)s; carry = s >> 32;
+    }
+    if (carry || bn_cmp_n(&t, P384_P, 12) >= 0) {
+        bn12_sub_raw(&r, &t, P384_P); bn12_copy(out, &r);
+    } else {
+        bn12_copy(out, &t);
+    }
+}
+static void f384_sub(bn *out, const bn *a, const bn *b) {
+    static bn t;
+    bn_zero(&t);
+    u64 borrow = 0;
+    for (int i = 0; i < 12; i++) {
+        u64 d = (u64)a->a[i] - (u64)b->a[i] - borrow;
+        t.a[i] = (u32)d; borrow = (d >> 32) & 1ULL;
+    }
+    if (borrow) {
+        u64 carry = 0;
+        for (int i = 0; i < 12; i++) {
+            u64 s = (u64)t.a[i] + (u64)P384_P[i] + carry;
+            t.a[i] = (u32)s; carry = s >> 32;
+        }
+    }
+    bn12_copy(out, &t);
+}
+static void f384_mul(bn *out, const bn *a, const bn *b) {
+    bn_mulmod(a, b, P384_P, 12, out);
+}
+static void f384_sqr(bn *out, const bn *a) { f384_mul(out, a, a); }
+static void f384_dbl(bn *out, const bn *a) { f384_add(out, a, a); }
+static void bn12_pow_mod(bn *out, const bn *base, const u32 *exp, const u32 *mod) {
+    static bn res, b, tmp;
+    bn_zero(&res); res.a[0] = 1;
+    bn12_copy(&b, base);
+    for (int bit = 383; bit >= 0; bit--) {
+        bn_mulmod(&res, &res, mod, 12, &tmp); bn12_copy(&res, &tmp);
+        if ((exp[bit >> 5] >> (bit & 31)) & 1u) {
+            bn_mulmod(&res, &b, mod, 12, &tmp); bn12_copy(&res, &tmp);
+        }
+    }
+    bn12_copy(out, &res);
+}
+static int p384_on_curve(const bn *x, const bn *y) {
+    if (bn_cmp_n(x, P384_P, 12) >= 0 || bn_cmp_n(y, P384_P, 12) >= 0) return 0;
+    static bn y2, x2, x3, t, rhs, b;
+    f384_sqr(&y2, y);
+    f384_sqr(&x2, x);
+    f384_mul(&x3, &x2, x);
+    f384_dbl(&t, x); f384_add(&t, &t, x);
+    f384_sub(&rhs, &x3, &t);
+    bn12_set(&b, P384_B);
+    f384_add(&rhs, &rhs, &b);
+    return bn12_cmp(&y2, &rhs) == 0;
+}
+typedef struct { bn x, y, z; int inf; } p384_jac;
+static void p384_set_inf(p384_jac *p) {
+    bn_zero(&p->x); bn_zero(&p->y); bn_zero(&p->z); p->inf = 1;
+}
+static void p384_set_affine(p384_jac *p, const bn *x, const bn *y) {
+    bn12_copy(&p->x, x); bn12_copy(&p->y, y);
+    bn_zero(&p->z); p->z.a[0] = 1; p->inf = 0;
+}
+static void p384_double(p384_jac *out, const p384_jac *in) {
+    if (in->inf || bn12_is_zero(&in->y)) { p384_set_inf(out); return; }
+    static bn delta, gamma, beta, alpha, t1, t2, tmp;
+    static bn x3, y3, z3, a2, b2, b4, b8, g2, g4, g8;
+    f384_sqr(&delta, &in->z);
+    f384_sqr(&gamma, &in->y);
+    f384_mul(&beta, &in->x, &gamma);
+    f384_sub(&t1, &in->x, &delta);
+    f384_add(&t2, &in->x, &delta);
+    f384_mul(&alpha, &t1, &t2);
+    f384_dbl(&tmp, &alpha); f384_add(&alpha, &tmp, &alpha);
+    f384_sqr(&a2, &alpha);
+    f384_dbl(&b2, &beta); f384_dbl(&b4, &b2); f384_dbl(&b8, &b4);
+    f384_sub(&x3, &a2, &b8);
+    f384_mul(&tmp, &in->y, &in->z); f384_dbl(&z3, &tmp);
+    f384_sub(&tmp, &b4, &x3);
+    f384_mul(&y3, &alpha, &tmp);
+    f384_sqr(&g2, &gamma); f384_dbl(&g4, &g2); f384_dbl(&g8, &g4); f384_dbl(&g4, &g8);
+    f384_sub(&y3, &y3, &g4);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p384_add_affine(p384_jac *out, const p384_jac *in,
+                            const bn *x2, const bn *y2) {
+    if (in->inf) { p384_set_affine(out, x2, y2); return; }
+    static bn z1z1, u2, tmp, s2, h, r, hh, hhh, v, x3, y3, z3, r2, two_v;
+    f384_sqr(&z1z1, &in->z);
+    f384_mul(&u2, x2, &z1z1);
+    f384_mul(&tmp, &in->z, &z1z1);
+    f384_mul(&s2, y2, &tmp);
+    f384_sub(&h, &u2, &in->x);
+    f384_sub(&r, &s2, &in->y);
+    if (bn12_is_zero(&h)) {
+        if (bn12_is_zero(&r)) p384_double(out, in);
+        else p384_set_inf(out);
+        return;
+    }
+    f384_sqr(&hh, &h);
+    f384_mul(&hhh, &h, &hh);
+    f384_mul(&v, &in->x, &hh);
+    f384_sqr(&r2, &r);
+    f384_dbl(&two_v, &v);
+    f384_sub(&x3, &r2, &hhh); f384_sub(&x3, &x3, &two_v);
+    f384_sub(&tmp, &v, &x3);
+    f384_mul(&y3, &r, &tmp);
+    f384_mul(&tmp, &in->y, &hhh);
+    f384_sub(&y3, &y3, &tmp);
+    f384_mul(&z3, &in->z, &h);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p384_add_jac(p384_jac *out, const p384_jac *p, const p384_jac *q) {
+    if (p->inf) { *out = *q; return; }
+    if (q->inf) { *out = *p; return; }
+    static bn z1z1, z2z2, u1, u2, s1, s2, tmp, h, i, j, r, v, x3, y3, z3, r2, t2;
+    f384_sqr(&z1z1, &p->z);
+    f384_sqr(&z2z2, &q->z);
+    f384_mul(&u1, &p->x, &z2z2);
+    f384_mul(&u2, &q->x, &z1z1);
+    f384_mul(&tmp, &q->z, &z2z2);
+    f384_mul(&s1, &p->y, &tmp);
+    f384_mul(&tmp, &p->z, &z1z1);
+    f384_mul(&s2, &q->y, &tmp);
+    f384_sub(&h, &u2, &u1);
+    f384_sub(&r, &s2, &s1);
+    if (bn12_is_zero(&h)) {
+        if (bn12_is_zero(&r)) p384_double(out, p);
+        else p384_set_inf(out);
+        return;
+    }
+    f384_dbl(&tmp, &h); f384_sqr(&i, &tmp);
+    f384_mul(&j, &h, &i);
+    f384_dbl(&r, &r);
+    f384_mul(&v, &u1, &i);
+    f384_sqr(&r2, &r);
+    f384_sub(&x3, &r2, &j);
+    f384_dbl(&t2, &v);
+    f384_sub(&x3, &x3, &t2);
+    f384_sub(&tmp, &v, &x3);
+    f384_mul(&y3, &r, &tmp);
+    f384_mul(&tmp, &s1, &j); f384_dbl(&tmp, &tmp);
+    f384_sub(&y3, &y3, &tmp);
+    static bn zsum, zsum2, z1z2;
+    f384_add(&zsum, &p->z, &q->z);
+    f384_sqr(&zsum2, &zsum);
+    f384_sub(&z1z2, &zsum2, &z1z1);
+    f384_sub(&z1z2, &z1z2, &z2z2);
+    f384_mul(&z3, &z1z2, &h);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p384_scalar_mul_affine(p384_jac *out, const bn *px,
+                                   const bn *py, const bn *k) {
+    static p384_jac r; p384_set_inf(&r);
+    for (int bit = 383; bit >= 0; bit--) {
+        p384_double(&r, &r);
+        if ((k->a[bit >> 5] >> (bit & 31)) & 1u) p384_add_affine(&r, &r, px, py);
+    }
+    *out = r;
+}
+static int ecdsa_der_int384(const u8 **pp, const u8 *end, bn *out) {
+    const u8 *v, *raw; u32 vl, rawlen; u8 tag;
+    if (der_tlv(*pp, end, &tag, &v, &vl, &raw, &rawlen) != 0 || tag != 0x02 || vl < 1)
+        return -1;
+    *pp = raw + rawlen;
+    while (vl > 1 && *v == 0) { v++; vl--; }
+    if (vl > 48) return -1;
+    bn_from_be(v, vl, out);
+    return 0;
+}
+static int ecdsa_parse_sig384(const u8 *sig, u32 siglen, bn *r, bn *s) {
+    const u8 *p = sig, *end = sig + siglen, *v; u32 vl; u8 tag;
+    if (der_tlv(p, end, &tag, &v, &vl, 0, 0) != 0 || tag != 0x30) return -1;
+    p = v; end = v + vl;
+    if (ecdsa_der_int384(&p, end, r) != 0) return -1;
+    if (ecdsa_der_int384(&p, end, s) != 0) return -1;
+    if (p != end) return -1;
+    if (bn12_is_zero(r) || bn12_is_zero(s)) return -1;
+    if (bn_cmp_n(r, P384_N, 12) >= 0 || bn_cmp_n(s, P384_N, 12) >= 0) return -1;
+    return 0;
+}
+static int ecdsa_p384_verify_digest(const u8 digest[48], const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!digest || !sig || !pub || publen != 97 || pub[0] != 4) return -1;
+    static bn qx, qy;
+    bn_from_be(pub + 1, 48, &qx);
+    bn_from_be(pub + 49, 48, &qy);
+    if (!p384_on_curve(&qx, &qy)) return -1;
+    static bn r, s;
+    if (ecdsa_parse_sig384(sig, siglen, &r, &s) != 0) return -1;
+    static bn z, zn, w, u1, u2, tmp;
+    bn_from_be(digest, 48, &z);
+    bn12_copy(&zn, &z);
+    if (bn_cmp_n(&zn, P384_N, 12) >= 0) bn12_sub_raw(&zn, &zn, P384_N);
+    bn12_pow_mod(&w, &s, P384_NM2, P384_N);
+    bn_mulmod(&zn, &w, P384_N, 12, &tmp); bn12_copy(&u1, &tmp);
+    bn_mulmod(&r, &w, P384_N, 12, &tmp); bn12_copy(&u2, &tmp);
+    static bn gx, gy;
+    bn12_set(&gx, P384_GX); bn12_set(&gy, P384_GY);
+    static p384_jac pg, pq, sum;
+    p384_scalar_mul_affine(&pg, &gx, &gy, &u1);
+    p384_scalar_mul_affine(&pq, &qx, &qy, &u2);
+    p384_add_jac(&sum, &pg, &pq);
+    if (sum.inf || bn12_is_zero(&sum.z)) return -1;
+    static bn zinv, zinv2, ax, xm;
+    bn12_pow_mod(&zinv, &sum.z, P384_PM2, P384_P);
+    f384_sqr(&zinv2, &zinv);
+    f384_mul(&ax, &sum.x, &zinv2);
+    bn12_copy(&xm, &ax);
+    if (bn_cmp_n(&xm, P384_N, 12) >= 0) bn12_sub_raw(&xm, &xm, P384_N);
+    return bn12_cmp(&xm, &r) == 0 ? 0 : -1;
+}
+static int ecdsa_p384_verify_sha384(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[48]; sha384_buf(msg, mlen, digest);
+    return ecdsa_p384_verify_digest(digest, sig, siglen, pub, publen);
+}
+static int ecdsa_p384_verify_sha512(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[64]; sha512_buf(msg, mlen, digest);
+    return ecdsa_p384_verify_digest(digest, sig, siglen, pub, publen);
+}
+static int ecdsa_verify_sha384_any(const u8 *msg, u32 mlen, const u8 *sig,
+                                   u32 siglen, const u8 *pub, u32 publen) {
+    if (publen == 65) return ecdsa_p256_verify_sha384(msg, mlen, sig, siglen, pub, publen);
+    if (publen == 97) return ecdsa_p384_verify_sha384(msg, mlen, sig, siglen, pub, publen);
+    return -1;
+}
+static int ecdsa_verify_sha512_any(const u8 *msg, u32 mlen, const u8 *sig,
+                                   u32 siglen, const u8 *pub, u32 publen) {
+    if (publen == 65) return ecdsa_p256_verify_sha512(msg, mlen, sig, siglen, pub, publen);
+    if (publen == 97) return ecdsa_p384_verify_sha512(msg, mlen, sig, siglen, pub, publen);
+    return -1;
+}
 static const u8 OID_EC_PUBKEY[7]={0x2a,0x86,0x48,0xce,0x3d,0x02,0x01};
 static const u8 OID_PRIME256V1[8]={0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07};
+static const u8 OID_SECP384R1[5]={0x2b,0x81,0x04,0x00,0x22};
 static int x509_ec_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     const u8 *p=c->spki, *end=p+c->spki_len, *v, *alg, *bs;
     u32 vl, alglen, bsl; u8 tag;
@@ -1246,11 +1546,13 @@ static int x509_ec_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     if (!bw_eq(oid,oidlen,OID_EC_PUBKEY,sizeof(OID_EC_PUBKEY))) return -1;
     q=oid+oidlen;
     if (der_tlv(q,qe,&tag,&oid,&oidlen,0,0)!=0 || tag!=0x06) return -1;
-    if (!bw_eq(oid,oidlen,OID_PRIME256V1,sizeof(OID_PRIME256V1))) return -1;
+    int is256 = bw_eq(oid,oidlen,OID_PRIME256V1,sizeof(OID_PRIME256V1));
+    int is384 = bw_eq(oid,oidlen,OID_SECP384R1,sizeof(OID_SECP384R1));
+    if (!is256 && !is384) return -1;
     if (der_tlv(p,end,&tag,&bs,&bsl,0,0)!=0 || tag!=0x03 || bsl<3) return -1;
     if (bs[0]!=0) return -1;
     const u8 *pt=bs+1; u32 plen=bsl-1;
-    if (plen!=65 || pt[0]!=4) return -1;
+    if ((is256 && plen!=65) || (is384 && plen!=97) || pt[0]!=4) return -1;
     *pub=pt; *publen=plen;
     return 0;
 }
@@ -1789,14 +2091,14 @@ static int x509_verify_signed(const struct x509 *child, const struct x509 *issue
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA384, sizeof(OID_ECDSA_SHA384))) {
         const u8 *pub=0; u32 publen=0;
         if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;
-        return ecdsa_p256_verify_sha384(child->tbs, child->tbs_len,
-                                        child->sig, child->sig_len, pub, publen);
+        return ecdsa_verify_sha384_any(child->tbs, child->tbs_len,
+                                       child->sig, child->sig_len, pub, publen);
     }
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA512, sizeof(OID_ECDSA_SHA512))) {
         const u8 *pub=0; u32 publen=0;
         if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;
-        return ecdsa_p256_verify_sha512(child->tbs, child->tbs_len,
-                                        child->sig, child->sig_len, pub, publen);
+        return ecdsa_verify_sha512_any(child->tbs, child->tbs_len,
+                                       child->sig, child->sig_len, pub, publen);
     }
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ED25519, sizeof(OID_ED25519))) {
         const u8 *pub=0; u32 publen=0;
@@ -2395,7 +2697,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
             u32 scheme = ((u32)stream[4] << 8) | stream[5];
             u32 siglen = ((u32)stream[6] << 8) | stream[7];
             if (siglen != mlen - 4) return -27;
-            if (scheme != 0x0804 && scheme != 0x0403 && scheme != 0x0807) return -27;
+            if (scheme != 0x0804 && scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0807) return -27;
             u8 cvh[48]; tls13_hash(is384, tr, trlen, cvh);
             u8 signedbuf[64 + 33 + 1 + 48]; u32 so = 0;
             for (int i = 0; i < 64; i++) signedbuf[so++] = 0x20;
@@ -2412,6 +2714,11 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
                 const u8 *ep; u32 epl = 0;
                 if (x509_ec_pubkey(&srv, &ep, &epl) != 0) return -16;
                 if (ecdsa_p256_verify_sha256(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
+                    return -28;
+            } else if (scheme == 0x0503) {
+                const u8 *ep; u32 epl = 0;
+                if (x509_ec_pubkey(&srv, &ep, &epl) != 0) return -16;
+                if (ecdsa_p384_verify_sha384(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
                     return -28;
             } else {
                 const u8 *ep; u32 epl = 0;
@@ -2660,7 +2967,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
         } else if (salg==0x0503) {
             const u8 *ep=0; u32 epl=0;
             if (x509_ec_pubkey(&srv,&ep,&epl)!=0) return -17;
-            if (ecdsa_p256_verify_sha384(signed_msg,smlen,ske_body+spos,slen,ep,epl)!=0)
+            if (ecdsa_p384_verify_sha384(signed_msg,smlen,ske_body+spos,slen,ep,epl)!=0)
                 return -17;
         } else return -17;
         u8 shared[32];
