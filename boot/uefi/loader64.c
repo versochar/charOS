@@ -176,7 +176,7 @@ static int pack_dir_entries(EFI_FILE_PROTOCOL *root, const CHAR16 *dpath,
     UINT8 dbuf[1024];
     UINTN off = *off_io;
     int count = *count_io;
-    for (int guard = 0; guard < 256 && count < max_entries; guard++) {
+    for (int guard = 0; guard < 1024 && count < max_entries; guard++) {
         UINTN dsz = sizeof(dbuf);
         mem_zero(dbuf, sizeof(dbuf));
         if (EFI_ERROR(dir->Read(dir, &dsz, dbuf)) || dsz == 0) break;

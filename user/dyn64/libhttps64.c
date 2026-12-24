@@ -4074,6 +4074,9 @@ static int tls_connect12(int fd, const char *host, const char *ca_path, const ch
         ext[el++]=0x05; ext[el++]=0x01;
         ext[el++]=0x04; ext[el++]=0x03;
         ext[el++]=0x05; ext[el++]=0x03;
+        /* Faz 4.36: status_request (5) - OCSP stapling istegi */
+        ext[el++]=0; ext[el++]=5; ext[el++]=0; ext[el++]=5;
+        ext[el++]=1; ext[el++]=0; ext[el++]=0; ext[el++]=0; ext[el++]=0;
         ch[cl++]=(u8)(el>>8); ch[cl++]=(u8)el;
         for (u32 i=0;i<el;i++) ch[cl++]=ext[i];
     }
@@ -4086,6 +4089,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path, const ch
     int got_sh=0, got_cert=0, done=0, nchain=0;
     u32 sel_cipher=0;
     u8 ske_body[512]; u32 ske_len=0; int got_ske=0;
+    static u8 ocsp12_der[4096]; u32 ocsp12_len=0;
     u8 hsbuf[8192]; u32 hblen=0;
     while (!done) {
         u8 rt=0; u8 rb[16384];
@@ -4149,6 +4153,15 @@ static int tls_connect12(int fd, const char *host, const char *ca_path, const ch
                 }
                 if (nchain==0 || pos!=lend) return -11;
                 got_cert=nchain;
+            } else if (mt==22) { /* Faz 4.36: CertificateStatus (OCSP) */
+                const u8 *od=mb; u32 ol=ml;
+                if (ol>=4 && od[0]==1) {
+                    u32 dl=((u32)od[1]<<16)|((u32)od[2]<<8)|od[3];
+                    if (dl==ol-4) { od+=4; ol=dl; }
+                }
+                if (ol==0 || ol>sizeof(ocsp12_der)) return -14;
+                for (u32 k=0;k<ol;k++) ocsp12_der[k]=od[k];
+                ocsp12_len=ol;
             } else if (mt==14) done=1;
             off+=4+ml;
         }
@@ -4156,7 +4169,8 @@ static int tls_connect12(int fd, const char *host, const char *ca_path, const ch
     }
     if (!got_sh || got_cert<=0 || nchain<=0) return -12;
     if (x509_verify_chain(&chain[0], nchain>1 ? &chain[1] : &chain[0],
-                          nchain-1, trust, ntrust, have_crl ? &crl : 0, 0, 0)!=0) return -14;
+                          nchain-1, trust, ntrust, have_crl ? &crl : 0,
+                          ocsp12_len ? ocsp12_der : 0, ocsp12_len)!=0) return -14;
     if (!x509_host_match(&chain[0],host)) return -15;
     srv=chain[0];
     const u8 *sn=0; u32 snl=0, se=0;

@@ -651,6 +651,35 @@ def main():
         "-status_file", os.path.join(CERTS, "ocsp-wrongsigner.der"),
         "-www", "-naccept", "4"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ocsp12_trace_path = "/tmp/opencode/ocsp12-staple-good.log"
+    ocsp12_trace = open(ocsp12_trace_path, "wb")
+    ocsp12_good_srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18509",
+        "-cert", os.path.join(CERTS, "crl-good-server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.2", "-max_protocol", "TLSv1.2",
+        "-cipher", "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+        "-status_file", os.path.join(CERTS, "ocsp-good.der"),
+        "-trace", "-www", "-naccept", "4"],
+        stdout=ocsp12_trace, stderr=subprocess.STDOUT)
+    ocsp12_revoked_srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18510",
+        "-cert", os.path.join(CERTS, "crl-revoked-server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.2", "-max_protocol", "TLSv1.2",
+        "-cipher", "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+        "-status_file", os.path.join(CERTS, "ocsp-revoked.der"),
+        "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ocsp12_wrong_srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18511",
+        "-cert", os.path.join(CERTS, "crl-good-server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.2", "-max_protocol", "TLSv1.2",
+        "-cipher", "ECDHE-RSA-AES128-GCM-SHA256:@SECLEVEL=0",
+        "-status_file", os.path.join(CERTS, "ocsp-wrongsigner.der"),
+        "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rsa384srv = subprocess.Popen([
         "openssl", "s_server", "-accept", "18472",
         "-cert", os.path.join(CERTS, "server.crt"),
@@ -1086,6 +1115,30 @@ def main():
         txt = wait_seen(b"ED448-FULL-CHAIN-OK", timeout=5.0)
         check("Ed448 kok -> Ed448 yaprak tam zincir + CertificateVerify",
               txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"ED448-FULL-CHAIN-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18509/")
+        end = time.time() + 5.0
+        txt = read_ser(); traced = False
+        while time.time() < end:
+            txt = read_ser()
+            if txt.count(b"[CURL] HTTPS OK status=200") > ok0:
+                try:
+                    traced = b"CertificateStatus" in open(ocsp12_trace_path, "rb").read()
+                except Exception:
+                    traced = False
+                if traced: break
+            if b"TRAP" in txt: break
+            time.sleep(0.05)
+        check("TLS 1.2 OCSP stapling iyi durum kabul",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and traced, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18510/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18510/"
+        txt = wait_seen(want, timeout=5.0)
+        check("TLS 1.2 OCSP stapling revoked reddi", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18511/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18511/"
+        txt = wait_seen(want, timeout=5.0)
+        check("TLS 1.2 OCSP stapling yanlis imza fail-closed", want in txt, txt[-1200:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)
@@ -1134,6 +1187,20 @@ def main():
             try: ocsp_wrong_srv.kill()
             except Exception: pass
         try: ocsp_trace.close()
+        except Exception: pass
+        try: ocsp12_good_srv.terminate(); ocsp12_good_srv.wait(timeout=2)
+        except Exception:
+            try: ocsp12_good_srv.kill()
+            except Exception: pass
+        try: ocsp12_revoked_srv.terminate(); ocsp12_revoked_srv.wait(timeout=2)
+        except Exception:
+            try: ocsp12_revoked_srv.kill()
+            except Exception: pass
+        try: ocsp12_wrong_srv.terminate(); ocsp12_wrong_srv.wait(timeout=2)
+        except Exception:
+            try: ocsp12_wrong_srv.kill()
+            except Exception: pass
+        try: ocsp12_trace.close()
         except Exception: pass
         try: proc.terminate(); proc.wait(timeout=3)
         except Exception:
