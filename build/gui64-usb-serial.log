@@ -3,22 +3,22 @@ BdsDxe: starting Boot0002 "UEFI QEMU QEMU USB HARDDRIVE 1-0000:00:03.0-1" from P
 charOS 64-bit UEFI loader (PIE+KASLR)
 kernel64.elf ok=585720B
 gui.mode bayragi=1 (etkilesimli)
-i3.conf bundle entries=93 bytes=1227158
-KASLR base=0x000000000ac00000
+i3.conf bundle entries=94 bytes=1228061
+KASLR base=0x0000000007e00000
 relocs=117
-kernel64 yerlesti 0x000000000ac00000..0x000000000b1e8000 entry=0x000000000ac00000
+kernel64 yerlesti 0x0000000007e00000..0x00000000083e8000 entry=0x0000000007e00000
 SMP MADT lapic_count=2
 GOP 1920x1080 modu secildi
 charOS64 UEFI loader + kernel64
-KASLR=0x000000000ac00000
+KASLR=0x0000000007e00000
 GOP fb=0x0000000080000000 1920x1080 pitch=7680
 ExitBootServices + long mode'a gecis...
 
 K[64] charOS-64 kernel: UEFI -> long mode boot
 [K64] long mode (EFER.LMA+LME) [PASS]
-[K64] KASLR load base=0x000000000AC00000 reloc=ok [PASS]
+[K64] KASLR load base=0x0000000007E00000 reloc=ok [PASS]
 [K64] bootinfo magic OK; mmap entries=28
-[K64] kernel image=0x000000000AC00000..0x000000000B1E7008 size=6044 KB
+[K64] kernel image=0x0000000007E00000..0x00000000083E7008 size=6044 KB
 [K64] pmm64 total=247835 free=247677
 [K64] pmm64 alloc/free/pattern [PASS]
 [K64] paging64 identity map (2MB pages) + NX [PASS]
@@ -41,7 +41,7 @@ K[64] charOS-64 kernel: UEFI -> long mode boot
 [K64] SMP per-CPU GDT/TSS+AP jobs [PASS]
 [K64] SMP AP LAPIC timer ticks [PASS] bus=999MHz target=250Hz
 [K64] SMP AP preemptive ctx switch [PASS]
-[K64] i3 config bundle /boot/i3.conf -> /etc/i3/config bytes=1227158 entries=93
+[K64] i3 config bundle /boot/i3.conf -> /etc/i3/config bytes=1228061 entries=94
 [K64] GUI USB probe xhci=1 err=0
 [HW] xHCI dev0 port=1 slot=1 speed=4 vid=0x00000000000046F4 pid=0x0000000000000001 class=0
 [K64] GUI USB xhci enumerate=1 err=0 ports=8
