@@ -518,6 +518,12 @@ def main():
                       b"CDP-REVOKED-CERT-OK\n")
     serve_tls13_ecdsa(18499, os.path.join(CERTS, "cdp-missing-server.crt"), os.path.join(CERTS, "server.key"),
                       b"CDP-MISSING-CERT-OK\n")
+    serve_tls13_ecdsa(18503, os.path.join(CERTS, "p521-ca-rsa-sha512.crt"), os.path.join(CERTS, "server.key"),
+                      b"P521-CA-RSA-SHA512-OK\n")
+    serve_tls13_ecdsa(18504, os.path.join(CERTS, "p521-ec-ca-leaf.crt"), os.path.join(CERTS, "p521-server.key"),
+                      b"P521-LEAF-CV-OK\n")
+    serve_tls13_ecdsa(18505, os.path.join(CERTS, "p521-full-leaf.crt"), os.path.join(CERTS, "p521-server.key"),
+                      b"P521-FULL-CHAIN-OK\n")
     CRL_HTTP = {"test": 0, "missing": 0}
     class CrlHandler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1044,6 +1050,21 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18502/"
         txt = wait_seen(want, timeout=5.0)
         check("TLS 1.3 OCSP stapling yanlis imza fail-closed", want in txt, txt[-1200:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/p521-ca.pem https://10.0.2.2:18503/")
+        txt = wait_seen(b"P521-CA-RSA-SHA512-OK", timeout=5.0)
+        check("P-521 CA + ECDSA-SHA512 sertifika imzasi (RSA leaf)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"P521-CA-RSA-SHA512-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/ec-ca.pem https://10.0.2.2:18504/")
+        txt = wait_seen(b"P521-LEAF-CV-OK", timeout=5.0)
+        check("TLS 1.3 ECDSA P-521 CertificateVerify (ecdsa_secp521r1_sha512)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"P521-LEAF-CV-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --ca /boot/apps/p521-ca.pem https://10.0.2.2:18505/")
+        txt = wait_seen(b"P521-FULL-CHAIN-OK", timeout=5.0)
+        check("P-521 kok -> P-521 yaprak tam zincir + CertificateVerify",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"P521-FULL-CHAIN-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

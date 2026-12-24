@@ -1727,21 +1727,325 @@ static int ecdsa_p384_verify_sha512(const u8 *msg, u32 mlen, const u8 *sig,
     u8 digest[64]; sha512_buf(msg, mlen, digest);
     return ecdsa_p384_verify_digest(digest, sig, siglen, pub, publen);
 }
+static int ecdsa_p521_verify_sha384(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen);
+static int ecdsa_p521_verify_sha512(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen);
 static int ecdsa_verify_sha384_any(const u8 *msg, u32 mlen, const u8 *sig,
                                    u32 siglen, const u8 *pub, u32 publen) {
     if (publen == 65) return ecdsa_p256_verify_sha384(msg, mlen, sig, siglen, pub, publen);
     if (publen == 97) return ecdsa_p384_verify_sha384(msg, mlen, sig, siglen, pub, publen);
+    if (publen == 133) return ecdsa_p521_verify_sha384(msg, mlen, sig, siglen, pub, publen);
     return -1;
 }
 static int ecdsa_verify_sha512_any(const u8 *msg, u32 mlen, const u8 *sig,
                                    u32 siglen, const u8 *pub, u32 publen) {
     if (publen == 65) return ecdsa_p256_verify_sha512(msg, mlen, sig, siglen, pub, publen);
     if (publen == 97) return ecdsa_p384_verify_sha512(msg, mlen, sig, siglen, pub, publen);
+    if (publen == 133) return ecdsa_p521_verify_sha512(msg, mlen, sig, siglen, pub, publen);
     return -1;
+}
+/* ---- Faz 4.34: ECDSA P-521 (secp521r1) dogrulama ---- */
+static const u32 P521_P[17] = {
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0x000001ffu
+};
+static const u32 P521_PM2[17] = {
+    0xfffffffdu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0x000001ffu
+};
+static const u32 P521_N[17] = {
+    0x91386409u,0xbb6fb71eu,0x899c47aeu,0x3bb5c9b8u,
+    0xf709a5d0u,0x7fcc0148u,0xbf2f966bu,0x51868783u,
+    0xfffffffau,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0x000001ffu
+};
+static const u32 P521_NM2[17] = {
+    0x91386407u,0xbb6fb71eu,0x899c47aeu,0x3bb5c9b8u,
+    0xf709a5d0u,0x7fcc0148u,0xbf2f966bu,0x51868783u,
+    0xfffffffau,0xffffffffu,0xffffffffu,0xffffffffu,
+    0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu,
+    0x000001ffu
+};
+static const u32 P521_B[17] = {
+    0x6b503f00u,0xef451fd4u,0x3d2c34f1u,0x3573df88u,
+    0x3bb1bf07u,0x1652c0bdu,0xec7e937bu,0x56193951u,
+    0x8ef109e1u,0xb8b48991u,0x99b315f3u,0xa2da725bu,
+    0xb68540eeu,0x929a21a0u,0x8e1c9a1fu,0x953eb961u,
+    0x00000051u
+};
+static const u32 P521_GX[17] = {
+    0xc2e5bd66u,0xf97e7e31u,0x856a429bu,0x3348b3c1u,
+    0xa2ffa8deu,0xfe1dc127u,0xefe75928u,0xa14b5e77u,
+    0x6b4d3dbau,0xf828af60u,0x053fb521u,0x9c648139u,
+    0x2395b442u,0x9e3ecb66u,0x0404e9cdu,0x858e06b7u,
+    0x000000c6u
+};
+static const u32 P521_GY[17] = {
+    0x9fd16650u,0x88be9476u,0xa272c240u,0x353c7086u,
+    0x3fad0761u,0xc550b901u,0x5ef42640u,0x97ee7299u,
+    0x273e662cu,0x17afbd17u,0x579b4468u,0x98f54449u,
+    0x2c7d1bd9u,0x5c8a5fb4u,0x9a3bc004u,0x39296a78u,
+    0x00000118u
+};
+static void bn17_set(bn *x, const u32 l[17]) {
+    bn_zero(x);
+    for (int i = 0; i < 17; i++) x->a[i] = l[i];
+}
+static void bn17_copy(bn *out, const bn *in) {
+    bn_zero(out);
+    for (int i = 0; i < 17; i++) out->a[i] = in->a[i];
+}
+static int bn17_is_zero(const bn *x) {
+    for (int i = 0; i < 17; i++) if (x->a[i]) return 0;
+    return 1;
+}
+static int bn17_cmp(const bn *a, const bn *b) { return bn_cmp_n(a, b->a, 17); }
+static void bn17_sub_raw(bn *out, const bn *a, const u32 *m) {
+    u64 borrow = 0;
+    for (int i = 0; i < 17; i++) {
+        u64 d = (u64)a->a[i] - (u64)m[i] - borrow;
+        out->a[i] = (u32)d;
+        borrow = (d >> 32) & 1ULL;
+    }
+    for (int i = 17; i < BN_L; i++) out->a[i] = 0;
+}
+static void f521_add(bn *out, const bn *a, const bn *b) {
+    static bn t, r;
+    bn_zero(&t);
+    u64 carry = 0;
+    for (int i = 0; i < 17; i++) {
+        u64 s2 = (u64)a->a[i] + (u64)b->a[i] + carry;
+        t.a[i] = (u32)s2; carry = s2 >> 32;
+    }
+    if (carry || bn_cmp_n(&t, P521_P, 17) >= 0) {
+        bn17_sub_raw(&r, &t, P521_P); bn17_copy(out, &r);
+    } else bn17_copy(out, &t);
+}
+static void f521_sub(bn *out, const bn *a, const bn *b) {
+    static bn t;
+    bn_zero(&t);
+    u64 borrow = 0;
+    for (int i = 0; i < 17; i++) {
+        u64 d = (u64)a->a[i] - (u64)b->a[i] - borrow;
+        t.a[i] = (u32)d; borrow = (d >> 32) & 1ULL;
+    }
+    if (borrow) {
+        u64 carry = 0;
+        for (int i = 0; i < 17; i++) {
+            u64 s2 = (u64)t.a[i] + (u64)P521_P[i] + carry;
+            t.a[i] = (u32)s2; carry = s2 >> 32;
+        }
+    }
+    bn17_copy(out, &t);
+}
+static void f521_mul(bn *out, const bn *a, const bn *b) { bn_mulmod(a, b, P521_P, 17, out); }
+static void f521_sqr(bn *out, const bn *a) { f521_mul(out, a, a); }
+static void f521_dbl(bn *out, const bn *a) { f521_add(out, a, a); }
+static void bn17_pow_mod(bn *out, const bn *base, const u32 *exp, const u32 *mod) {
+    static bn res, b, tmp;
+    bn_zero(&res); res.a[0] = 1;
+    bn17_copy(&b, base);
+    for (int bit = 520; bit >= 0; bit--) {
+        bn_mulmod(&res, &res, mod, 17, &tmp); bn17_copy(&res, &tmp);
+        if ((exp[bit >> 5] >> (bit & 31)) & 1u) {
+            bn_mulmod(&res, &b, mod, 17, &tmp); bn17_copy(&res, &tmp);
+        }
+    }
+    bn17_copy(out, &res);
+}
+static int p521_on_curve(const bn *x, const bn *y) {
+    if (bn_cmp_n(x, P521_P, 17) >= 0 || bn_cmp_n(y, P521_P, 17) >= 0) return 0;
+    static bn y2, x2, x3, t, rhs, b;
+    f521_sqr(&y2, y);
+    f521_sqr(&x2, x);
+    f521_mul(&x3, &x2, x);
+    f521_dbl(&t, x); f521_add(&t, &t, x);
+    f521_sub(&rhs, &x3, &t);
+    bn17_set(&b, P521_B);
+    f521_add(&rhs, &rhs, &b);
+    return bn17_cmp(&y2, &rhs) == 0;
+}
+typedef struct { bn x, y, z; int inf; } p521_jac;
+static void p521_set_inf(p521_jac *p) {
+    bn_zero(&p->x); bn_zero(&p->y); bn_zero(&p->z); p->inf = 1;
+}
+static void p521_set_affine(p521_jac *p, const bn *x, const bn *y) {
+    bn17_copy(&p->x, x); bn17_copy(&p->y, y);
+    bn_zero(&p->z); p->z.a[0] = 1; p->inf = 0;
+}
+static void p521_double(p521_jac *out, const p521_jac *in) {
+    if (in->inf || bn17_is_zero(&in->y)) { p521_set_inf(out); return; }
+    static bn delta, gamma, beta, alpha, t1, t2, tmp;
+    static bn x3, y3, z3, a2, b2, b4, b8, g2, g4, g8;
+    f521_sqr(&delta, &in->z);
+    f521_sqr(&gamma, &in->y);
+    f521_mul(&beta, &in->x, &gamma);
+    f521_sub(&t1, &in->x, &delta);
+    f521_add(&t2, &in->x, &delta);
+    f521_mul(&alpha, &t1, &t2);
+    f521_dbl(&tmp, &alpha); f521_add(&alpha, &tmp, &alpha);
+    f521_sqr(&a2, &alpha);
+    f521_dbl(&b2, &beta); f521_dbl(&b4, &b2); f521_dbl(&b8, &b4);
+    f521_sub(&x3, &a2, &b8);
+    f521_mul(&tmp, &in->y, &in->z); f521_dbl(&z3, &tmp);
+    f521_sub(&tmp, &b4, &x3);
+    f521_mul(&y3, &alpha, &tmp);
+    f521_sqr(&g2, &gamma); f521_dbl(&g4, &g2); f521_dbl(&g8, &g4); f521_dbl(&g4, &g8);
+    f521_sub(&y3, &y3, &g4);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p521_add_affine(p521_jac *out, const p521_jac *in,
+                            const bn *x2, const bn *y2) {
+    if (in->inf) { p521_set_affine(out, x2, y2); return; }
+    static bn z1z1, u2, tmp, s2, h, r, hh, hhh, v, x3, y3, z3, r2, two_v;
+    f521_sqr(&z1z1, &in->z);
+    f521_mul(&u2, x2, &z1z1);
+    f521_mul(&tmp, &in->z, &z1z1);
+    f521_mul(&s2, y2, &tmp);
+    f521_sub(&h, &u2, &in->x);
+    f521_sub(&r, &s2, &in->y);
+    if (bn17_is_zero(&h)) {
+        if (bn17_is_zero(&r)) p521_double(out, in);
+        else p521_set_inf(out);
+        return;
+    }
+    f521_sqr(&hh, &h);
+    f521_mul(&hhh, &h, &hh);
+    f521_mul(&v, &in->x, &hh);
+    f521_sqr(&r2, &r);
+    f521_dbl(&two_v, &v);
+    f521_sub(&x3, &r2, &hhh); f521_sub(&x3, &x3, &two_v);
+    f521_sub(&tmp, &v, &x3);
+    f521_mul(&y3, &r, &tmp);
+    f521_mul(&tmp, &in->y, &hhh);
+    f521_sub(&y3, &y3, &tmp);
+    f521_mul(&z3, &in->z, &h);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p521_add_jac(p521_jac *out, const p521_jac *p, const p521_jac *q) {
+    if (p->inf) { *out = *q; return; }
+    if (q->inf) { *out = *p; return; }
+    static bn z1z1, z2z2, u1, u2, s1, s2, tmp, h, i, j, r, v, x3, y3, z3, r2, t2;
+    f521_sqr(&z1z1, &p->z);
+    f521_sqr(&z2z2, &q->z);
+    f521_mul(&u1, &p->x, &z2z2);
+    f521_mul(&u2, &q->x, &z1z1);
+    f521_mul(&tmp, &q->z, &z2z2);
+    f521_mul(&s1, &p->y, &tmp);
+    f521_mul(&tmp, &p->z, &z1z1);
+    f521_mul(&s2, &q->y, &tmp);
+    f521_sub(&h, &u2, &u1);
+    f521_sub(&r, &s2, &s1);
+    if (bn17_is_zero(&h)) {
+        if (bn17_is_zero(&r)) p521_double(out, p);
+        else p521_set_inf(out);
+        return;
+    }
+    f521_dbl(&tmp, &h); f521_sqr(&i, &tmp);
+    f521_mul(&j, &h, &i);
+    f521_dbl(&r, &r);
+    f521_mul(&v, &u1, &i);
+    f521_sqr(&r2, &r);
+    f521_sub(&x3, &r2, &j);
+    f521_dbl(&t2, &v);
+    f521_sub(&x3, &x3, &t2);
+    f521_sub(&tmp, &v, &x3);
+    f521_mul(&y3, &r, &tmp);
+    f521_mul(&tmp, &s1, &j); f521_dbl(&tmp, &tmp);
+    f521_sub(&y3, &y3, &tmp);
+    static bn zsum, zsum2, z1z2;
+    f521_add(&zsum, &p->z, &q->z);
+    f521_sqr(&zsum2, &zsum);
+    f521_sub(&z1z2, &zsum2, &z1z1);
+    f521_sub(&z1z2, &z1z2, &z2z2);
+    f521_mul(&z3, &z1z2, &h);
+    out->x = x3; out->y = y3; out->z = z3; out->inf = 0;
+}
+static void p521_scalar_mul_affine(p521_jac *out, const bn *px,
+                                   const bn *py, const bn *k) {
+    static p521_jac r; p521_set_inf(&r);
+    for (int bit = 520; bit >= 0; bit--) {
+        p521_double(&r, &r);
+        if ((k->a[bit >> 5] >> (bit & 31)) & 1u) p521_add_affine(&r, &r, px, py);
+    }
+    *out = r;
+}
+static int ecdsa_der_int521(const u8 **pp, const u8 *end, bn *out) {
+    const u8 *v, *raw; u32 vl, rawlen; u8 tag;
+    if (der_tlv(*pp, end, &tag, &v, &vl, &raw, &rawlen) != 0 || tag != 0x02 || vl < 1)
+        return -1;
+    *pp = raw + rawlen;
+    while (vl > 1 && *v == 0) { v++; vl--; }
+    if (vl > 66) return -1;
+    bn_from_be(v, vl, out);
+    return 0;
+}
+static int ecdsa_parse_sig521(const u8 *sig, u32 siglen, bn *r, bn *s) {
+    const u8 *p = sig, *end = sig + siglen, *v; u32 vl; u8 tag;
+    if (der_tlv(p, end, &tag, &v, &vl, 0, 0) != 0 || tag != 0x30) return -1;
+    p = v; end = v + vl;
+    if (ecdsa_der_int521(&p, end, r) != 0) return -1;
+    if (ecdsa_der_int521(&p, end, s) != 0) return -1;
+    if (p != end) return -1;
+    if (bn17_is_zero(r) || bn17_is_zero(s)) return -1;
+    if (bn_cmp_n(r, P521_N, 17) >= 0 || bn_cmp_n(s, P521_N, 17) >= 0) return -1;
+    return 0;
+}
+static int ecdsa_p521_verify_digest(const u8 *digest, u32 dlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!digest || !sig || !pub || publen != 133 || pub[0] != 4 || dlen > 66) return -1;
+    static bn qx, qy;
+    bn_from_be(pub + 1, 66, &qx);
+    bn_from_be(pub + 67, 66, &qy);
+    if (!p521_on_curve(&qx, &qy)) return -1;
+    static bn r, s;
+    if (ecdsa_parse_sig521(sig, siglen, &r, &s) != 0) return -1;
+    static bn z, zn, w, u1, u2, tmp;
+    bn_from_be(digest, dlen, &z);
+    bn17_copy(&zn, &z);
+    if (bn_cmp_n(&zn, P521_N, 17) >= 0) bn17_sub_raw(&zn, &zn, P521_N);
+    bn17_pow_mod(&w, &s, P521_NM2, P521_N);
+    bn_mulmod(&zn, &w, P521_N, 17, &tmp); bn17_copy(&u1, &tmp);
+    bn_mulmod(&r, &w, P521_N, 17, &tmp); bn17_copy(&u2, &tmp);
+    static bn gx, gy;
+    bn17_set(&gx, P521_GX); bn17_set(&gy, P521_GY);
+    static p521_jac pg, pq, sum;
+    p521_scalar_mul_affine(&pg, &gx, &gy, &u1);
+    p521_scalar_mul_affine(&pq, &qx, &qy, &u2);
+    p521_add_jac(&sum, &pg, &pq);
+    if (sum.inf || bn17_is_zero(&sum.z)) return -1;
+    static bn zinv, zinv2, ax, xm;
+    bn17_pow_mod(&zinv, &sum.z, P521_PM2, P521_P);
+    f521_sqr(&zinv2, &zinv);
+    f521_mul(&ax, &sum.x, &zinv2);
+    bn17_copy(&xm, &ax);
+    if (bn_cmp_n(&xm, P521_N, 17) >= 0) bn17_sub_raw(&xm, &xm, P521_N);
+    return bn17_cmp(&xm, &r) == 0 ? 0 : -1;
+}
+static int ecdsa_p521_verify_sha384(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[48]; sha384_buf(msg, mlen, digest);
+    return ecdsa_p521_verify_digest(digest, 48, sig, siglen, pub, publen);
+}
+static int ecdsa_p521_verify_sha512(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[64]; sha512_buf(msg, mlen, digest);
+    return ecdsa_p521_verify_digest(digest, 64, sig, siglen, pub, publen);
 }
 static const u8 OID_EC_PUBKEY[7]={0x2a,0x86,0x48,0xce,0x3d,0x02,0x01};
 static const u8 OID_PRIME256V1[8]={0x2a,0x86,0x48,0xce,0x3d,0x03,0x01,0x07};
 static const u8 OID_SECP384R1[5]={0x2b,0x81,0x04,0x00,0x22};
+static const u8 OID_SECP521R1[5]={0x2b,0x81,0x04,0x00,0x23};
 static int x509_ec_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     const u8 *p=c->spki, *end=p+c->spki_len, *v, *alg, *bs;
     u32 vl, alglen, bsl; u8 tag;
@@ -1756,11 +2060,12 @@ static int x509_ec_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
     if (der_tlv(q,qe,&tag,&oid,&oidlen,0,0)!=0 || tag!=0x06) return -1;
     int is256 = bw_eq(oid,oidlen,OID_PRIME256V1,sizeof(OID_PRIME256V1));
     int is384 = bw_eq(oid,oidlen,OID_SECP384R1,sizeof(OID_SECP384R1));
-    if (!is256 && !is384) return -1;
+    int is521 = bw_eq(oid,oidlen,OID_SECP521R1,sizeof(OID_SECP521R1));
+    if (!is256 && !is384 && !is521) return -1;
     if (der_tlv(p,end,&tag,&bs,&bsl,0,0)!=0 || tag!=0x03 || bsl<3) return -1;
     if (bs[0]!=0) return -1;
     const u8 *pt=bs+1; u32 plen=bsl-1;
-    if ((is256 && plen!=65) || (is384 && plen!=97) || pt[0]!=4) return -1;
+    if ((is256 && plen!=65) || (is384 && plen!=97) || (is521 && plen!=133) || pt[0]!=4) return -1;
     *pub=pt; *publen=plen;
     return 0;
 }
@@ -3084,9 +3389,10 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
         ext[el++] = 0; ext[el++] = 0x0a; ext[el++] = 0; ext[el++] = 6;
         ext[el++] = 0; ext[el++] = 4; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 0x17;
-        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 18;
-        ext[el++] = 0; ext[el++] = 16; ext[el++] = 0x08; ext[el++] = 0x04;
+        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 20;
+        ext[el++] = 0; ext[el++] = 18; ext[el++] = 0x08; ext[el++] = 0x04;
         ext[el++] = 0x08; ext[el++] = 0x05; ext[el++] = 0x08; ext[el++] = 0x06;
+        ext[el++] = 0x06; ext[el++] = 0x03;
         ext[el++] = 0x04; ext[el++] = 0x01; ext[el++] = 0x05; ext[el++] = 0x01;
         ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x05; ext[el++] = 0x03;
         ext[el++] = 0x08; ext[el++] = 0x07;
@@ -3249,7 +3555,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
             u32 siglen = ((u32)stream[6] << 8) | stream[7];
             if (siglen != mlen - 4) return -27;
             if (scheme != 0x0804 && scheme != 0x0805 && scheme != 0x0806 &&
-                scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0807) return -27;
+                scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0603 && scheme != 0x0807) return -27;
             u8 cvh[48]; tls13_hash(is384, tr, trlen, cvh);
             u8 signedbuf[64 + 33 + 1 + 48]; u32 so = 0;
             for (int i = 0; i < 64; i++) signedbuf[so++] = 0x20;
@@ -3272,6 +3578,11 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
                 const u8 *ep; u32 epl = 0;
                 if (x509_ec_pubkey(&srv, &ep, &epl) != 0) return -16;
                 if (ecdsa_p384_verify_sha384(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
+                    return -28;
+            } else if (scheme == 0x0603) {
+                const u8 *ep; u32 epl = 0;
+                if (x509_ec_pubkey(&srv, &ep, &epl) != 0) return -16;
+                if (ecdsa_p521_verify_sha512(signedbuf, so, stream + 8, siglen, ep, epl) != 0)
                     return -28;
             } else {
                 const u8 *ep; u32 epl = 0;

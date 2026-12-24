@@ -1182,7 +1182,7 @@ uefi64-cd: $(UEFI64_CD)
 # M3 takip: etkilesimli GUI modu (\boot\gui.mode iceren ayri ISO)
 UEFI64_GUI_EFIBOOT = $(UEFI64_BUILD)/efiboot-gui.img
 UEFI64_GUI_CD      = $(BUILD_DIR)/charos64-gui.iso
-$(UEFI64_GUI_EFIBOOT): $(UEFI64_BUILD)/BOOTX64.EFI $(BUILD_DIR)/kernel64.elf $(GUI_DIR)/i3.conf $(GUI_DIR)/i3.d/10-charos.conf $(GUI_BOOT_APP_ELFS) $(DYN64_ASSETS) $(SDK_HELLO_ELF) $(SDK_CPP_ELF) $(SDK_DEP_ELF) $(SDK_HELLO_PKG) $(SDK_DEP_PKG) $(SDK_BAD_PKG) $(FLATPAK_FIXTURES) etc/flatpak/trusted-keys etc/ssl/certs/ca.pem tests/certs/ec-ca.crt tests/certs/p384-ca.crt tests/certs/crl-server.pem
+$(UEFI64_GUI_EFIBOOT): $(UEFI64_BUILD)/BOOTX64.EFI $(BUILD_DIR)/kernel64.elf $(GUI_DIR)/i3.conf $(GUI_DIR)/i3.d/10-charos.conf $(GUI_BOOT_APP_ELFS) $(DYN64_ASSETS) $(SDK_HELLO_ELF) $(SDK_CPP_ELF) $(SDK_DEP_ELF) $(SDK_HELLO_PKG) $(SDK_DEP_PKG) $(SDK_BAD_PKG) $(FLATPAK_FIXTURES) etc/flatpak/trusted-keys etc/ssl/certs/ca.pem tests/certs/ec-ca.crt tests/certs/p384-ca.crt tests/certs/crl-server.pem tests/certs/p521-ca.crt
 	@rm -f $@
 	dd if=/dev/zero of=$@ bs=1024 count=2880 status=none
 	export LC_ALL=C; set -e; \
@@ -1208,6 +1208,7 @@ $(UEFI64_GUI_EFIBOOT): $(UEFI64_BUILD)/BOOTX64.EFI $(BUILD_DIR)/kernel64.elf $(G
 	mcopy -i $@ tests/certs/ec-ca.crt ::/boot/apps/ec-ca.pem; \
 	mcopy -i $@ tests/certs/p384-ca.crt ::/boot/apps/p384-ca.pem; \
 	mcopy -i $@ tests/certs/crl-server.pem ::/boot/apps/test-crl.pem; \
+	mcopy -i $@ tests/certs/p521-ca.crt ::/boot/apps/p521-ca.pem; \
 	mcopy -i $@ etc/flatpak/trusted-keys ::/boot/apps/trusted-keys; \
 	for f in $(FLATPAK_FIXTURES); do mcopy -i $@ $$f ::/boot/apps/$$(basename $$f); done; \
 	printf 'interactive\n' > $(UEFI64_BUILD)/gui.mode; \
