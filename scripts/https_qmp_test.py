@@ -463,6 +463,10 @@ def main():
           b"TLS12-AES256-RSA-OK\n", "AES256-GCM-SHA384:@SECLEVEL=0")
     serve(18469, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"),
           b"TLS12-CHACHA20-OK\n", "ECDHE-RSA-CHACHA20-POLY1305:@SECLEVEL=0")
+    serve(18470, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"),
+          b"TLS12-ECDSA-AES128-OK\n", "ECDHE-ECDSA-AES128-GCM-SHA256:@SECLEVEL=0")
+    serve(18471, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"),
+          b"TLS12-ECDSA-CHACHA20-OK\n", "ECDHE-ECDSA-CHACHA20-POLY1305:@SECLEVEL=0")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -518,6 +522,14 @@ def main():
         "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
         "-ciphersuites", "TLS_AES_256_GCM_SHA384",
         "-cipher", "DEFAULT@SECLEVEL=0", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rsa384srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18472",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.2", "-max_protocol", "TLSv1.2",
+        "-cipher", "ECDHE-RSA-AES256-GCM-SHA384:@SECLEVEL=0",
+        "-sigalgs", "RSA+SHA384", "-www", "-naccept", "4"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.3)
     if os.path.exists(QMP): os.unlink(QMP)
@@ -586,6 +598,7 @@ def main():
               b"ECDSA-P256" in txt and b"Ed25519" in txt and
               b"ChaCha20-Poly1305" in txt and b"AES256-GCM-SHA384" in txt and
               b"TLS1.2-AES256-GCM-SHA384" in txt and b"TLS1.2-CHACHA20-POLY1305" in txt and
+              b"TLS1.2-ECDHE-ECDSA/RSA-SHA384" in txt and
               b"HPACK-Huffman" in txt and b"flow-control" in txt and
               b"POST" in txt and b"redirect" in txt and
               b"cookie" in txt and b"max-time" in txt and b"gzip" in txt, txt[-1000:])
@@ -625,6 +638,18 @@ def main():
         txt = wait_seen(b"TLS12-CHACHA20-OK")
         check("TLS 1.2 ECDHE-RSA-CHACHA20-POLY1305-SHA256 (RFC7905 nonce)",
               b"[CURL] HTTPS OK status=200" in txt and b"TLS12-CHACHA20-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18470/")
+        txt = wait_seen(b"TLS12-ECDSA-AES128-OK")
+        check("TLS 1.2 ECDHE-ECDSA-AES128-GCM-SHA256 (P-256 leaf auth)",
+              b"[CURL] HTTPS OK status=200" in txt and b"TLS12-ECDSA-AES128-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18471/")
+        txt = wait_seen(b"TLS12-ECDSA-CHACHA20-OK")
+        check("TLS 1.2 ECDHE-ECDSA-CHACHA20-POLY1305 (P-256 leaf auth)",
+              b"[CURL] HTTPS OK status=200" in txt and b"TLS12-ECDSA-CHACHA20-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18472/")
+        txt = wait_seen(b"Cipher    : ECDHE-RSA-AES256-GCM-SHA384")
+        check("TLS 1.2 ECDHE-RSA-AES256-GCM-SHA384 rsa_pkcs1_sha384 SKE",
+              b"[CURL] HTTPS OK status=200" in txt and b"Cipher    : ECDHE-RSA-AES256-GCM-SHA384" in txt, txt[-1800:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18447/")
         txt = wait_new(b"[CURL] HTTPS OK status=200", b"<HTML>")
         check("TLS 1.3 (X25519 + AES128-GCM-SHA256 + RSA-PSS CertificateVerify)",
@@ -773,6 +798,10 @@ def main():
         try: aes25613srv.terminate(); aes25613srv.wait(timeout=2)
         except Exception:
             try: aes25613srv.kill()
+            except Exception: pass
+        try: rsa384srv.terminate(); rsa384srv.wait(timeout=2)
+        except Exception:
+            try: rsa384srv.kill()
             except Exception: pass
         try: proc.terminate(); proc.wait(timeout=3)
         except Exception:
