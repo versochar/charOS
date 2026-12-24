@@ -529,21 +529,29 @@ static int rsa_verify_sha512_msg(const u8 *msg, u32 mlen, const u8 *sig,
     return 0;
 }
 
-static void mgf1_sha256(const u8 *seed, u32 slen, u8 *out, u32 olen) {
-    u8 buf[32 + 4]; u8 h[32]; u32 done = 0, ctr = 0;
-    for (u32 i = 0; i < slen && i < 32; i++) buf[i] = seed[i];
+static u32 pss_hash_len(int hk) { return hk == 0 ? 32 : (hk == 1 ? 48 : 64); }
+static void pss_hash_buf(int hk, const u8 *p, u32 n, u8 *out) {
+    if (hk == 0) sha256_buf(p, n, out);
+    else if (hk == 1) sha384_buf(p, n, out);
+    else sha512_buf(p, n, out);
+}
+static void mgf1_pss(int hk, const u8 *seed, u32 slen, u8 *out, u32 olen) {
+    u8 buf[64 + 4], h[64]; u32 hlen = pss_hash_len(hk), done = 0, ctr = 0;
+    if (slen > 64) return;
+    for (u32 i = 0; i < slen; i++) buf[i] = seed[i];
     while (done < olen) {
         for (int i = 0; i < 4; i++) buf[slen + i] = (u8)(ctr >> (24 - i * 8));
-        sha256_buf(buf, slen + 4, h);
-        u32 n = olen - done; if (n > 32) n = 32;
+        pss_hash_buf(hk, buf, slen + 4, h);
+        u32 n = olen - done; if (n > hlen) n = hlen;
         for (u32 i = 0; i < n; i++) out[done + i] = h[i];
         done += n; ctr++;
     }
 }
-/* RSASSA-PSS SHA-256 dogrulama (TLS 1.3 CertificateVerify). */
-static int rsa_verify_pss_sha256(const u8 *msg, u32 mlen, const u8 *sig,
-                                 u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
-    if (!msg || !sig || !mod || modlen < 96 || modlen > 512 || siglen != modlen)
+/* RSASSA-PSS dogrulama (TLS 1.3 CertificateVerify; salt = hash uzunlugu). */
+static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
+                          u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
+    if (!msg || !sig || !mod || modlen < 96 || modlen > 512 || siglen != modlen ||
+        hk < 0 || hk > 2)
         return -1;
     int modbits = (int)modlen * 8;
     if (mod[0] & 0x80) modbits = (int)modlen * 8;
@@ -553,16 +561,16 @@ static int rsa_verify_pss_sha256(const u8 *msg, u32 mlen, const u8 *sig,
     if (emLen > (int)modlen) return -1;
     u8 dec[512];
     if (rsa_pub_enc(sig, siglen, mod, modlen, exp, dec) != 0) return -1;
-    if (emLen < 64 + 2) return -1;
+    int hLen = (int)pss_hash_len(hk), sLen = hLen;
+    if (emLen < 2 + hLen + sLen) return -1;
     const u8 *em = dec + (modlen - (u32)emLen);
     if (em[emLen - 1] != 0xbc) return -1;
-    int hLen = 32, sLen = 32;
     int dbLen = emLen - hLen - 1;
     if (em[0] & 0x80) return -1; /* emBits < emLen*8 */
     const u8 *maskedDB = em;
     const u8 *H = em + dbLen;
     u8 dbMask[512], DB[512];
-    mgf1_sha256(H, 32, dbMask, (u32)dbLen);
+    mgf1_pss(hk, H, (u32)hLen, dbMask, (u32)dbLen);
     for (int i = 0; i < dbLen; i++) DB[i] = (u8)(maskedDB[i] ^ dbMask[i]);
     int unused = 8 * emLen - emBits;
     if (unused > 0) DB[0] &= (u8)(0xFF >> unused);
@@ -571,12 +579,12 @@ static int rsa_verify_pss_sha256(const u8 *msg, u32 mlen, const u8 *sig,
     for (int i = 0; i < psLen; i++) if (DB[i] != 0) return -1;
     if (DB[psLen] != 0x01) return -1;
     const u8 *salt = DB + psLen + 1;
-    u8 mHash[32], mprime[8 + 32 + 32], H2[32];
-    sha256_buf(msg, mlen, mHash);
+    u8 mHash[64], mprime[8 + 64 + 64], H2[64];
+    pss_hash_buf(hk, msg, mlen, mHash);
     for (int i = 0; i < 8; i++) mprime[i] = 0;
-    for (int i = 0; i < 32; i++) { mprime[8 + i] = mHash[i]; mprime[40 + i] = salt[i]; }
-    sha256_buf(mprime, sizeof(mprime), H2);
-    u8 diff = 0; for (int i = 0; i < 32; i++) diff |= (u8)(H[i] ^ H2[i]);
+    for (int i = 0; i < hLen; i++) { mprime[8 + i] = mHash[i]; mprime[8 + hLen + i] = salt[i]; }
+    pss_hash_buf(hk, mprime, (u32)(8 + 2 * hLen), H2);
+    u8 diff = 0; for (int i = 0; i < hLen; i++) diff |= (u8)(H[i] ^ H2[i]);
     return diff == 0 ? 0 : -1;
 }
 
@@ -2561,8 +2569,9 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
         ext[el++] = 0; ext[el++] = 0x0a; ext[el++] = 0; ext[el++] = 6;
         ext[el++] = 0; ext[el++] = 4; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 0x17;
-        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 14;
-        ext[el++] = 0; ext[el++] = 12; ext[el++] = 0x08; ext[el++] = 0x04;
+        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 18;
+        ext[el++] = 0; ext[el++] = 16; ext[el++] = 0x08; ext[el++] = 0x04;
+        ext[el++] = 0x08; ext[el++] = 0x05; ext[el++] = 0x08; ext[el++] = 0x06;
         ext[el++] = 0x04; ext[el++] = 0x01; ext[el++] = 0x05; ext[el++] = 0x01;
         ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x05; ext[el++] = 0x03;
         ext[el++] = 0x08; ext[el++] = 0x07;
@@ -2697,7 +2706,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
             u32 scheme = ((u32)stream[4] << 8) | stream[5];
             u32 siglen = ((u32)stream[6] << 8) | stream[7];
             if (siglen != mlen - 4) return -27;
-            if (scheme != 0x0804 && scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0807) return -27;
+            if (scheme != 0x0804 && scheme != 0x0805 && scheme != 0x0806 &&
+                scheme != 0x0403 && scheme != 0x0503 && scheme != 0x0807) return -27;
             u8 cvh[48]; tls13_hash(is384, tr, trlen, cvh);
             u8 signedbuf[64 + 33 + 1 + 48]; u32 so = 0;
             for (int i = 0; i < 64; i++) signedbuf[so++] = 0x20;
@@ -2705,10 +2715,11 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
             for (int i = 0; ctxs[i]; i++) signedbuf[so++] = (u8)ctxs[i];
             signedbuf[so++] = 0;
             for (int i = 0; i < hash_len; i++) signedbuf[so++] = cvh[i];
-            if (scheme == 0x0804) {
+            if (scheme == 0x0804 || scheme == 0x0805 || scheme == 0x0806) {
                 const u8 *mn; u32 mnl, exp = 0;
+                int hk = scheme == 0x0804 ? 0 : (scheme == 0x0805 ? 1 : 2);
                 if (x509_pubkey(&srv, &mn, &mnl, &exp) != 0) return -16;
-                if (rsa_verify_pss_sha256(signedbuf, so, stream + 8, siglen, mn, mnl, exp) != 0)
+                if (rsa_verify_pss(hk, signedbuf, so, stream + 8, siglen, mn, mnl, exp) != 0)
                     return -28;
             } else if (scheme == 0x0403) {
                 const u8 *ep; u32 epl = 0;

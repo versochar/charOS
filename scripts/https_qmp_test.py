@@ -557,6 +557,22 @@ def main():
         "-ciphersuites", "TLS_AES_256_GCM_SHA384",
         "-cipher", "DEFAULT@SECLEVEL=0", "-www", "-naccept", "4"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pss384srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18490",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
+        "-ciphersuites", "TLS_AES_256_GCM_SHA384",
+        "-sigalgs", "RSA-PSS+SHA384", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pss512srv = subprocess.Popen([
+        "openssl", "s_server", "-accept", "18491",
+        "-cert", os.path.join(CERTS, "server.crt"),
+        "-key", os.path.join(CERTS, "server.key"),
+        "-min_protocol", "TLSv1.3", "-max_protocol", "TLSv1.3",
+        "-ciphersuites", "TLS_AES_256_GCM_SHA384",
+        "-sigalgs", "RSA-PSS+SHA512", "-www", "-naccept", "4"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rsa384srv = subprocess.Popen([
         "openssl", "s_server", "-accept", "18472",
         "-cert", os.path.join(CERTS, "server.crt"),
@@ -702,6 +718,18 @@ def main():
         check("TLS 1.3 AES-256-GCM-SHA384 + X25519 + RSA-PSS",
               b"[CURL] HTTPS OK status=200" in txt and
               b"Cipher    : TLS_AES_256_GCM_SHA384" in txt, txt[-1500:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18490/")
+        txt = wait_seen(b"Shared Signature Algorithms: RSA-PSS+SHA384")
+        check("TLS 1.3 RSA-PSS-SHA384 CertificateVerify",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and
+              b"Shared Signature Algorithms: RSA-PSS+SHA384" in txt, txt[-1500:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18491/")
+        txt = wait_seen(b"Shared Signature Algorithms: RSA-PSS+SHA512")
+        check("TLS 1.3 RSA-PSS-SHA512 CertificateVerify",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and
+              b"Shared Signature Algorithms: RSA-PSS+SHA512" in txt, txt[-1500:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18449/")
         txt = wait_new(b"[CURL] HTTPS OK status=200", b"ECDSA13-OK")
         check("TLS 1.3 ECDSA P-256 sertifika + ecdsa_secp256r1_sha256 CertificateVerify",
@@ -900,6 +928,14 @@ def main():
         try: aes25613srv.terminate(); aes25613srv.wait(timeout=2)
         except Exception:
             try: aes25613srv.kill()
+            except Exception: pass
+        try: pss384srv.terminate(); pss384srv.wait(timeout=2)
+        except Exception:
+            try: pss384srv.kill()
+            except Exception: pass
+        try: pss512srv.terminate(); pss512srv.wait(timeout=2)
+        except Exception:
+            try: pss512srv.kill()
             except Exception: pass
         try: rsa384srv.terminate(); rsa384srv.wait(timeout=2)
         except Exception:

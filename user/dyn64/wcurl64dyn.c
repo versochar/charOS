@@ -99,11 +99,11 @@ void _start(long argc, char **argv, char **envp)
         if (strcmp(a, "--version") == 0 || strcmp(a, "-V") == 0) {
             printf("[CURL] wcurl64 1.0 (charOS libhttps64; TLS1.3/1.2 "
                    "AES128/AES256-GCM-SHA384/ChaCha20-Poly1305 + ECDHE-RSA/RSA-AES128-GCM-SHA256 + TLS1.2-AES256-GCM-SHA384/TLS1.2-CHACHA20-POLY1305/TLS1.2-ECDHE-ECDSA/RSA-SHA384/AES256 "
-                   "+ ECDSA-P256/Ed25519; SNI+ALPN; "
+                   "+ ECDSA-P256/P-384/Ed25519; RSA-PSS-SHA256/384/512; SNI+ALPN; "
                    "features: HTTPS, CA/X509, IPv4, GET, POST, headers, redirect, "
                    "chunked, HTTP/2 (HPACK-Huffman, dynamic-table, flow-control, "
                    "PUSH/mux), fail, cookies/jar, max-time/poll, gzip, "
-                   "cert-policy(date/SAN/BC/KU))\n");
+                   "cert-policy(date/SAN/BC/KU/EKU/NC))\n");
             u_exit(0);
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             usage(); u_exit(0);
