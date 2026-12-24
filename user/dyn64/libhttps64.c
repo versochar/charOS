@@ -3535,6 +3535,7 @@ struct tls_conn {
     int fd;
     u8 ckey[32], skey[32], civ[12], siv[12];
     u8 civ13[12], siv13[12];
+    u8 c_sec[48], s_sec[48]; /* TLS1.3 uygulama trafik sirretleri (KeyUpdate) */
     u64 cseq, sseq;
     int enc;
     int is13;
@@ -4089,6 +4090,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     hkdf_expand_label(is384, c_ap, "iv", 0, 0, g_tls_last.civ13, 12);
     hkdf_expand_label(is384, s_ap, "key", 0, 0, g_tls_last.skey, klen);
     hkdf_expand_label(is384, s_ap, "iv", 0, 0, g_tls_last.siv13, 12);
+    for (int i = 0; i < hash_len; i++) { g_tls_last.c_sec[i] = c_ap[i]; g_tls_last.s_sec[i] = s_ap[i]; }
     g_tls_last.cseq = 0; g_tls_last.sseq = 0;
     return 0;
 }
@@ -4485,6 +4487,41 @@ static int tls_write_app(u8 type, const u8 *data, u32 len) {
     }
     return 0;
 }
+/* Faz 4.38: TLS 1.3 KeyUpdate anahtar rotasyonu. */
+static int tls13_rotate_keys(struct tls_conn *tc, int client_side) {
+    int is384 = (tc->cipher == 2);
+    int hl = is384 ? 48 : 32;
+    int klen = (tc->cipher == 0) ? 16 : 32;
+    u8 *sec = client_side ? tc->c_sec : tc->s_sec;
+    u8 newsec[48];
+    hkdf_expand_label(is384, sec, "traffic upd", 0, 0, newsec, (u32)hl);
+    for (int i = 0; i < hl; i++) sec[i] = newsec[i];
+    if (client_side) {
+        hkdf_expand_label(is384, sec, "key", 0, 0, tc->ckey, (u32)klen);
+        hkdf_expand_label(is384, sec, "iv", 0, 0, tc->civ13, 12);
+        tc->cseq = 0;
+    } else {
+        hkdf_expand_label(is384, sec, "key", 0, 0, tc->skey, (u32)klen);
+        hkdf_expand_label(is384, sec, "iv", 0, 0, tc->siv13, 12);
+        tc->sseq = 0;
+    }
+    return 0;
+}
+static int tls13_handle_hs_record(struct tls_conn *tc, const u8 *dec, u32 dn) {
+    if (dn < 5 || dec[0] != 24) return 0; /* NST vb. yoksay */
+    if (dn != 5) return -1;
+    u8 req = dec[4];
+    if (req > 1) return -1;
+    if (tls13_rotate_keys(tc, 0) != 0) return -1;
+    if (req == 1) {
+        u8 ku[5] = {24, 0, 0, 1, 0};
+        if (tls13_record_send(tc->fd, tc->ckey, tc->civ13, tc->cseq,
+                              tc->cipher, 22, ku, 5) != 0) return -1;
+        tc->cseq++;
+        if (tls13_rotate_keys(tc, 1) != 0) return -1;
+    }
+    return 0;
+}
 static int tls_read_app(u8 *out, u32 cap, u32 *outlen) {
     struct tls_conn *tc=&g_tls_last;
     u32 total=0;
@@ -4497,7 +4534,13 @@ static int tls_read_app(u8 *out, u32 cap, u32 *outlen) {
             if (rr != 0) break;
             tc->sseq++;
             if (inner == 21) { /* alert: close_notify vb. */ if (total) break; return 0; }
-            if (inner == 22) continue; /* NewSessionTicket vb. */
+            if (inner == 22) { /* NST / KeyUpdate */
+                if (tls13_handle_hs_record(tc, dec, dn) != 0) {
+                    if (total) break;
+                    return -1;
+                }
+                continue;
+            }
             if (inner == 23) {
                 u32 n = dn; if (n > cap - total) n = cap - total;
                 for (u32 i = 0; i < n; i++) out[total++] = dec[i];
@@ -4950,7 +4993,10 @@ static int tls_read_app_one(u8 *out, u32 cap, u32 *outlen) {
             if (rr != 0) return -1;
             tc->sseq++;
             if (inner == 21) return -1;
-            if (inner == 22) continue;
+            if (inner == 22) {
+                if (tls13_handle_hs_record(tc, dec, dn) != 0) return -1;
+                continue;
+            }
             if (inner == 23) {
                 u32 n = dn; if (n > cap) n = cap;
                 for (u32 i = 0; i < n; i++) out[i] = dec[i];

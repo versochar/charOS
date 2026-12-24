@@ -177,10 +177,16 @@ static int pack_dir_entries(EFI_FILE_PROTOCOL *root, const CHAR16 *dpath,
     UINTN off = *off_io;
     int count = *count_io;
     int guard = 0;
+    int empty_retries = 0;
     while (guard < 4096 && count < max_entries) {
         UINTN dsz = sizeof(dbuf);
         mem_zero(dbuf, sizeof(dbuf));
-        if (EFI_ERROR(dir->Read(dir, &dsz, dbuf)) || dsz == 0) break;
+        if (EFI_ERROR(dir->Read(dir, &dsz, dbuf)) || dsz == 0) {
+            /* FAT surucusu cluster sinirinda gecici bos/hata dondurebilir; tekrar dene */
+            if (++empty_retries > 8) break;
+            continue;
+        }
+        empty_retries = 0;
         /* Bir Read cagrisi birden cok FILE_INFO girdisi dondurebilir;
          * her girdiyi Size alaniyla ilerleyerek ayri ayri isle. */
         UINTN eoff = 0;

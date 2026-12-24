@@ -105,7 +105,7 @@ void _start(long argc, char **argv, char **envp)
                    "features: HTTPS, CA/X509, IPv4, GET, POST, headers, redirect, "
                    "chunked, HTTP/2 (HPACK-Huffman, dynamic-table, flow-control, "
                    "PUSH/mux), fail, cookies/jar, max-time/poll, gzip, "
-                   "cert-policy(date/SAN/BC/KU/EKU/NC), CRL+delta/CDP/OCSP)\n");
+                   "cert-policy(date/SAN/BC/KU/EKU/NC), CRL+delta/CDP/OCSP/KeyUpdate)\n");
             u_exit(0);
         } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             usage(); u_exit(0);

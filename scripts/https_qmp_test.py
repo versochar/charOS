@@ -532,6 +532,63 @@ def main():
                       b"ED448-LEAF-CV-OK\n")
     serve_tls13_ecdsa(18508, os.path.join(CERTS, "ed448-full-leaf.crt"), os.path.join(CERTS, "ed448-server.key"),
                       b"ED448-FULL-CHAIN-OK\n")
+    # Faz 4.38: ctypes libssl KeyUpdate sunuculari (18513=not_requested, 18514=requested)
+    import ctypes as _ct, select as _sel
+    _libssl = _ct.CDLL("libssl.so.3", use_errno=True)
+    _libssl.TLS_server_method.restype = _ct.c_void_p
+    _libssl.SSL_CTX_new.restype = _ct.c_void_p
+    _libssl.SSL_CTX_new.argtypes = [_ct.c_void_p]
+    _libssl.SSL_CTX_use_certificate_file.argtypes = [_ct.c_void_p, _ct.c_char_p, _ct.c_int]
+    _libssl.SSL_CTX_use_PrivateKey_file.argtypes = [_ct.c_void_p, _ct.c_char_p, _ct.c_int]
+    _libssl.SSL_new.restype = _ct.c_void_p
+    _libssl.SSL_new.argtypes = [_ct.c_void_p]
+    _libssl.SSL_set_fd.argtypes = [_ct.c_void_p, _ct.c_int]
+    _libssl.SSL_accept.argtypes = [_ct.c_void_p]
+    _libssl.SSL_read.argtypes = [_ct.c_void_p, _ct.c_void_p, _ct.c_int]
+    _libssl.SSL_write.argtypes = [_ct.c_void_p, _ct.c_void_p, _ct.c_int]
+    _libssl.SSL_key_update.argtypes = [_ct.c_void_p, _ct.c_int]
+    _libssl.SSL_shutdown.argtypes = [_ct.c_void_p]
+    _libssl.SSL_free.argtypes = [_ct.c_void_p]
+    _libssl.SSL_CTX_free.argtypes = [_ct.c_void_p]
+    _libssl.SSL_get_error.argtypes = [_ct.c_void_p, _ct.c_int]
+    _libssl.SSL_get_error.restype = _ct.c_int
+    def serve_keyupdate(port, mode, body):
+        ctx = _libssl.SSL_CTX_new(_libssl.TLS_server_method())
+        _libssl.SSL_CTX_use_certificate_file(ctx, os.path.join(CERTS, "crl-good-server.crt").encode(), 1)
+        _libssl.SSL_CTX_use_PrivateKey_file(ctx, os.path.join(CERTS, "server.key").encode(), 1)
+        ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ls.bind(("127.0.0.1", port)); ls.listen(4); ls.settimeout(600)
+        while True:
+            try: conn, _ = ls.accept()
+            except Exception: return
+            conn.settimeout(30)
+            sslobj = _libssl.SSL_new(ctx)
+            _libssl.SSL_set_fd(sslobj, conn.fileno())
+            r = _libssl.SSL_accept(sslobj)
+            while r != 1 and _libssl.SSL_get_error(sslobj, r) in (2, 3):
+                _sel.select([conn], [], [], 10)
+                r = _libssl.SSL_accept(sslobj)
+            if r != 1:
+                _libssl.SSL_free(sslobj); conn.close(); continue
+            _libssl.SSL_key_update(sslobj, mode)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                tmp = _ct.create_string_buffer(4096)
+                n = _libssl.SSL_read(sslobj, tmp, 4096)
+                while n <= 0 and _libssl.SSL_get_error(sslobj, n) in (2, 3):
+                    _sel.select([conn], [], [], 10)
+                    n = _libssl.SSL_read(sslobj, tmp, 4096)
+                if n <= 0: break
+                buf += tmp.raw[:n]
+            resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() +
+                    b"\r\nConnection: close\r\n\r\n" + body)
+            flagged = _ct.create_string_buffer(resp, len(resp))
+            _libssl.SSL_write(sslobj, flagged, len(resp))
+            _libssl.SSL_shutdown(sslobj)
+            _libssl.SSL_free(sslobj); conn.close()
+    threading.Thread(target=serve_keyupdate, args=(18513, 0, b"KEYUPDATE-GOOD-OK\n"), daemon=True).start()
+    threading.Thread(target=serve_keyupdate, args=(18514, 1, b"KEYUPDATE-REQ-OK\n"), daemon=True).start()
+    time.sleep(0.3)
     CRL_HTTP = {"test": 0, "missing": 0}
     class CrlHandler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1158,6 +1215,16 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18512/"
         txt = wait_seen(want, timeout=5.0)
         check("acik base+delta CRL cifti ile revoked reddedilir", want in txt, txt[-1200:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18513/")
+        txt = wait_seen(b"KEYUPDATE-GOOD-OK", timeout=8.0)
+        check("TLS 1.3 KeyUpdate (not_requested) sonrasi yanit okunur",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"KEYUPDATE-GOOD-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18514/")
+        txt = wait_seen(b"KEYUPDATE-REQ-OK", timeout=8.0)
+        check("TLS 1.3 KeyUpdate (requested) yanit + anahtar rotasyonu",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"KEYUPDATE-REQ-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)
