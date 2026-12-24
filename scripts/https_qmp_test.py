@@ -518,6 +518,8 @@ def main():
                       b"CDP-REVOKED-CERT-OK\n")
     serve_tls13_ecdsa(18499, os.path.join(CERTS, "cdp-missing-server.crt"), os.path.join(CERTS, "server.key"),
                       b"CDP-MISSING-CERT-OK\n")
+    serve_tls13_ecdsa(18512, os.path.join(CERTS, "cdp-good-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"DELTA-REVOKED-CERT-OK\n")
     serve_tls13_ecdsa(18503, os.path.join(CERTS, "p521-ca-rsa-sha512.crt"), os.path.join(CERTS, "server.key"),
                       b"P521-CA-RSA-SHA512-OK\n")
     serve_tls13_ecdsa(18504, os.path.join(CERTS, "p521-ec-ca-leaf.crt"), os.path.join(CERTS, "p521-server.key"),
@@ -1139,6 +1141,23 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18511/"
         txt = wait_seen(want, timeout=5.0)
         check("TLS 1.2 OCSP stapling yanlis imza fail-closed", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/test-crl-delta-bundle.pem https://10.0.2.2:18512/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18512/"
+        txt = wait_seen(want, timeout=5.0)
+        check("delta CRL bundle ile revoked sertifika reddedilir", want in txt, txt[-1200:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/test-crl-delta-bundle.pem https://10.0.2.2:18499/")
+        txt = wait_seen(b"CDP-MISSING-CERT-OK", timeout=5.0)
+        check("delta CRL bundle ile revoked olmayan sertifika kabul edilir",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"CDP-MISSING-CERT-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl-delta /boot/apps/test-crl-delta.pem https://10.0.2.2:18512/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18512/"
+        txt = wait_seen(want, timeout=5.0)
+        check("delta CRL tek basina (base yok) fail-closed", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf --crl /boot/apps/test-crl.pem --crl-delta /boot/apps/test-crl-delta.pem https://10.0.2.2:18512/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18512/"
+        txt = wait_seen(want, timeout=5.0)
+        check("acik base+delta CRL cifti ile revoked reddedilir", want in txt, txt[-1200:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

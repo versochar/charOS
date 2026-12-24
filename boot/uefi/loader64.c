@@ -173,40 +173,56 @@ static int pack_dir_entries(EFI_FILE_PROTOCOL *root, const CHAR16 *dpath,
                             int *count_io, int max_entries) {
     EFI_FILE_PROTOCOL *dir = 0;
     if (EFI_ERROR(root->Open(root, &dir, (CHAR16 *)dpath, 1, 0))) return 0;
-    UINT8 dbuf[1024];
+    UINT8 dbuf[8192];
     UINTN off = *off_io;
     int count = *count_io;
-    for (int guard = 0; guard < 1024 && count < max_entries; guard++) {
+    int guard = 0;
+    while (guard < 4096 && count < max_entries) {
         UINTN dsz = sizeof(dbuf);
         mem_zero(dbuf, sizeof(dbuf));
         if (EFI_ERROR(dir->Read(dir, &dsz, dbuf)) || dsz == 0) break;
-        UINT64 attr = *(UINT64 *)(dbuf + 72);
-        if (attr & 0x10ULL) continue;
-        CHAR16 *fn = (CHAR16 *)(dbuf + 80);
-        char an[48]; int al = 0;
-        while (fn[al] && al < 40) { an[al] = (char)(fn[al] & 0xFF); al++; }
-        an[al] = 0;
-        if (!al || (al == 1 && an[0] == '.') ||
-            (al == 2 && an[0] == '.' && an[1] == '.')) continue;
-        EFI_FILE_PROTOCOL *f = 0;
-        if (EFI_ERROR(dir->Open(dir, &f, fn, 1, 0))) continue;
-        void *fb = 0; UINTN fs = 0;
-        if (EFI_ERROR(read_open_file(f, &fb, &fs))) continue;
-        /* Faz 4.19: 64KiB kesme kaldirildi; libhttps64.so gibi buyuk ELF'ler
-         * TLV paketine tam boyutla eklenir (paket toplami 2MiB ile sinirli). */
-        char name[64]; int ni = 0;
-        while (prefix[ni] && ni < 62) { name[ni] = prefix[ni]; ni++; }
-        for (int k = 0; k < al && ni < 62; k++) name[ni++] = an[k];
-        name[ni] = 0;
-        UINT32 nl = (UINT32)(ni + 1);
-        if (fs > 0 && off + 8 + nl + fs < LOADER_BUNDLE_BYTES) {
-            *(UINT32 *)(pack + off) = nl; off += 4;
-            *(UINT32 *)(pack + off) = (UINT32)fs; off += 4;
-            mem_copy(pack + off, name, nl); off += nl;
-            mem_copy(pack + off, fb, fs); off += fs;
-            count++;
+        /* Bir Read cagrisi birden cok FILE_INFO girdisi dondurebilir;
+         * her girdiyi Size alaniyla ilerleyerek ayri ayri isle. */
+        UINTN eoff = 0;
+        while (eoff + 80 <= dsz && count < max_entries && guard < 4096) {
+            UINT64 esz = *(UINT64 *)(dbuf + eoff);
+            if (esz < 80 || eoff + esz > dsz) break;
+            guard++;
+            UINT64 attr = *(UINT64 *)(dbuf + eoff + 72);
+            CHAR16 *fn = (CHAR16 *)(dbuf + eoff + 80);
+            UINTN maxch = (esz - 80) / 2;
+            if (!(attr & 0x10ULL)) {
+                char an[48]; int al = 0;
+                while ((UINTN)al < maxch && fn[al] && al < 40) { an[al] = (char)(fn[al] & 0xFF); al++; }
+                an[al] = 0;
+                if (al && !(al == 1 && an[0] == '.') &&
+                    !(al == 2 && an[0] == '.' && an[1] == '.')) {
+                    EFI_FILE_PROTOCOL *f = 0;
+                    if (!EFI_ERROR(dir->Open(dir, &f, fn, 1, 0))) {
+                        void *fb = 0; UINTN fs = 0;
+                        if (!EFI_ERROR(read_open_file(f, &fb, &fs))) {
+                            /* Faz 4.19: 64KiB kesme kaldirildi; libhttps64.so gibi
+                             * buyuk ELF'ler TLV paketine tam boyutla eklenir
+                             * (paket toplami 2MiB ile sinirli). */
+                            char name[64]; int ni = 0;
+                            while (prefix[ni] && ni < 62) { name[ni] = prefix[ni]; ni++; }
+                            for (int k = 0; k < al && ni < 62; k++) name[ni++] = an[k];
+                            name[ni] = 0;
+                            UINT32 nl = (UINT32)(ni + 1);
+                            if (fs > 0 && off + 8 + nl + fs < LOADER_BUNDLE_BYTES) {
+                                *(UINT32 *)(pack + off) = nl; off += 4;
+                                *(UINT32 *)(pack + off) = (UINT32)fs; off += 4;
+                                mem_copy(pack + off, name, nl); off += nl;
+                                mem_copy(pack + off, fb, fs); off += fs;
+                                count++;
+                            }
+                        }
+                        if (fb) BS->FreePool(fb);
+                    }
+                }
+            }
+            eoff += (UINTN)esz;
         }
-        if (fb) BS->FreePool(fb);
     }
     dir->Close(dir);
     *off_io = off; *count_io = count;
