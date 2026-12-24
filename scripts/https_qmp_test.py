@@ -485,6 +485,14 @@ def main():
                       b"NCDNS-BAD-SHOULD-NOT-VERIFY\n")
     serve_tls13_ecdsa(18481, os.path.join(CERTS, "ncdns-excl-bundle.crt"), os.path.join(CERTS, "server.key"),
                       b"NCDNS-EXCL-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18482, os.path.join(CERTS, "rsa-sha384-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"RSA-SHA384-CERT-OK\n")
+    serve_tls13_ecdsa(18483, os.path.join(CERTS, "rsa-sha512-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"RSA-SHA512-CERT-OK\n")
+    serve_tls13_ecdsa(18484, os.path.join(CERTS, "ecdsa-sha384-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"ECDSA-SHA384-CERT-OK\n")
+    serve_tls13_ecdsa(18485, os.path.join(CERTS, "ecdsa-sha512-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"ECDSA-SHA512-CERT-OK\n")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -832,6 +840,22 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18481/"
         txt = wait_seen(want)
         check("nameConstraints excluded DNS reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18482/")
+        txt = wait_seen(b"RSA-SHA384-CERT-OK")
+        check("RSA-SHA384 sertifika imzasi kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"RSA-SHA384-CERT-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18483/")
+        txt = wait_seen(b"RSA-SHA512-CERT-OK")
+        check("RSA-SHA512 sertifika imzasi kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"RSA-SHA512-CERT-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18484/")
+        txt = wait_seen(b"ECDSA-SHA384-CERT-OK")
+        check("ECDSA P-256 SHA384 sertifika imzasi kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"ECDSA-SHA384-CERT-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18485/")
+        txt = wait_seen(b"ECDSA-SHA512-CERT-OK")
+        check("ECDSA P-256 SHA512 sertifika imzasi kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"ECDSA-SHA512-CERT-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

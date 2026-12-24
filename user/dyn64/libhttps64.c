@@ -486,6 +486,7 @@ static int rsa_verify_sha256_msg(const u8 *msg, u32 mlen, const u8 *sig,
 }
 
 static void sha384_buf(const u8 *p, u32 n, u8 out[48]);
+static void sha512_buf(const u8 *p, u32 n, u8 out[64]);
 static int rsa_verify_sha384_msg(const u8 *msg, u32 mlen, const u8 *sig,
                                  u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
     if (!msg || !sig || !mod || modlen < 64 || modlen > 512 || siglen != modlen)
@@ -504,6 +505,27 @@ static int rsa_verify_sha384_msg(const u8 *msg, u32 mlen, const u8 *sig,
     const u8 *t = dec + 3 + ps;
     for (u32 i = 0; i < 19; i++) if (t[i] != di[i]) return -1;
     for (u32 i = 0; i < 48; i++) if (t[19 + i] != hash[i]) return -1;
+    return 0;
+}
+/* Faz 4.27: X.509 sha512WithRSAEncryption (RSA-SHA512) dogrulamasi. */
+static int rsa_verify_sha512_msg(const u8 *msg, u32 mlen, const u8 *sig,
+                                 u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
+    if (!msg || !sig || !mod || modlen < 64 || modlen > 512 || siglen != modlen)
+        return -1;
+    u8 hash[64]; sha512_buf(msg, mlen, hash);
+    u8 dec[512];
+    if (rsa_pub_enc(sig, siglen, mod, modlen, exp, dec) != 0) return -1;
+    static const u8 di[19] = {0x30,0x51,0x30,0x0d,0x06,0x09,0x60,0x86,
+        0x48,0x01,0x65,0x03,0x04,0x02,0x03,0x05,0x00,0x04,0x40};
+    u32 k = modlen, tlen = 19 + 64;
+    if (k < 3 + tlen) return -1;
+    if (dec[0] != 0 || dec[1] != 1) return -1;
+    u32 ps = k - 3 - tlen;
+    for (u32 i = 0; i < ps; i++) if (dec[2 + i] != 0xff) return -1;
+    if (dec[2 + ps] != 0) return -1;
+    const u8 *t = dec + 3 + ps;
+    for (u32 i = 0; i < 19; i++) if (t[i] != di[i]) return -1;
+    for (u32 i = 0; i < 64; i++) if (t[19 + i] != hash[i]) return -1;
     return 0;
 }
 
@@ -589,7 +611,11 @@ static int der_tlv(const u8 *p, const u8 *end, u8 *tag, const u8 **val, u32 *len
 }
 static const u8 OID_RSA_ENC[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01};
 static const u8 OID_SHA256_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b};
+static const u8 OID_SHA384_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0c};
+static const u8 OID_SHA512_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0d};
 static const u8 OID_ECDSA_SHA256[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02};
+static const u8 OID_ECDSA_SHA384[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03};
+static const u8 OID_ECDSA_SHA512[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04};
 static const u8 OID_EKU_SERVER_AUTH[8]={0x2b,0x06,0x01,0x05,0x05,0x07,0x03,0x01};
 static const u8 OID_EKU_ANY[4]={0x55,0x1d,0x25,0x00};
 static int bw_eq(const u8 *a, u32 al, const u8 *b, u32 bl) {
@@ -864,25 +890,16 @@ static int x509_pubkey(const struct x509 *c, const u8 **n_out, u32 *n_len, u32 *
     return 0;
 }
 static int rsa_verify_cert(const struct x509 *child, const struct x509 *ca) {
-    if (!bw_eq(child->sig_oid,child->sig_oid_len,OID_SHA256_RSA,sizeof(OID_SHA256_RSA))) { return -1; }
     const u8 *mn; u32 mlen; u32 exp=0;
     if (x509_pubkey(ca,&mn,&mlen,&exp)!=0) return -1;
-    u32 k=mlen;
-    if (k<64 || k>512) return -1;
-    u8 hash[32]; sha256_buf(child->tbs,child->tbs_len,hash);
-    u8 dec[512];
-    if (rsa_pub_enc(child->sig,child->sig_len,mn,mlen,exp,dec)!=0) return -1;
-    u8 di[19]={0x30,0x31,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01,0x05,0x00,0x04,0x20};
-    u32 tlen=19+32;
-    if (k < 3+tlen) return -1;
-    if (dec[0]!=0 || dec[1]!=1) return -1;
-    u32 ps=k-3-tlen;
-    for (u32 i=0;i<ps;i++) if (dec[2+i]!=0xff) return -1;
-    if (dec[2+ps]!=0) return -1;
-    const u8 *t=dec+3+ps;
-    for (u32 i=0;i<19;i++) if (t[i]!=di[i]) return -1;
-    for (u32 i=0;i<32;i++) if (t[19+i]!=hash[i]) return -1;
-    return 0;
+    /* Faz 4.27: SHA-256/384/512 PKCS#1 v1.5 sertifika imzalari. */
+    if (bw_eq(child->sig_oid,child->sig_oid_len,OID_SHA256_RSA,sizeof(OID_SHA256_RSA)))
+        return rsa_verify_sha256_msg(child->tbs,child->tbs_len,child->sig,child->sig_len,mn,mlen,exp);
+    if (bw_eq(child->sig_oid,child->sig_oid_len,OID_SHA384_RSA,sizeof(OID_SHA384_RSA)))
+        return rsa_verify_sha384_msg(child->tbs,child->tbs_len,child->sig,child->sig_len,mn,mlen,exp);
+    if (bw_eq(child->sig_oid,child->sig_oid_len,OID_SHA512_RSA,sizeof(OID_SHA512_RSA)))
+        return rsa_verify_sha512_msg(child->tbs,child->tbs_len,child->sig,child->sig_len,mn,mlen,exp);
+    return -1;
 }
 
 /* ---- ECDSA P-256 (prime256v1) dogrulama (TLS 1.3 CertificateVerify) ---- */
@@ -1159,6 +1176,13 @@ static int ecdsa_p256_verify_sha384(const u8 *msg, u32 mlen, const u8 *sig,
                                     u32 siglen, const u8 *pub, u32 publen) {
     if (!msg) return -1;
     u8 digest[48]; sha384_buf(msg,mlen,digest);
+    return ecdsa_p256_verify_digest(digest,sig,siglen,pub,publen);
+}
+/* Faz 4.27: X.509 ecdsa-with-SHA512 P-256 (sol 32 bayt). */
+static int ecdsa_p256_verify_sha512(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[64]; sha512_buf(msg,mlen,digest);
     return ecdsa_p256_verify_digest(digest,sig,siglen,pub,publen);
 }
 /* Faz 4.24: P-256 ECDHE anahtar degisimi (TLS 1.2 ECDHE-ECDSA). */
@@ -1752,12 +1776,26 @@ static int x509_ed_pubkey(const struct x509 *c, const u8 **pub, u32 *publen) {
 
 /* Faz 4.20: coklu PEM guven deposu + tam sertifika zinciri dogrulamasi. */
 static int x509_verify_signed(const struct x509 *child, const struct x509 *issuer) {
-    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA256_RSA, sizeof(OID_SHA256_RSA)))
+    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA256_RSA, sizeof(OID_SHA256_RSA)) ||
+        bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA384_RSA, sizeof(OID_SHA384_RSA)) ||
+        bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA512_RSA, sizeof(OID_SHA512_RSA)))
         return rsa_verify_cert(child, issuer);
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA256, sizeof(OID_ECDSA_SHA256))) {
         const u8 *pub=0; u32 publen=0;
         if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;
         return ecdsa_p256_verify_sha256(child->tbs, child->tbs_len,
+                                        child->sig, child->sig_len, pub, publen);
+    }
+    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA384, sizeof(OID_ECDSA_SHA384))) {
+        const u8 *pub=0; u32 publen=0;
+        if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;
+        return ecdsa_p256_verify_sha384(child->tbs, child->tbs_len,
+                                        child->sig, child->sig_len, pub, publen);
+    }
+    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA512, sizeof(OID_ECDSA_SHA512))) {
+        const u8 *pub=0; u32 publen=0;
+        if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;
+        return ecdsa_p256_verify_sha512(child->tbs, child->tbs_len,
                                         child->sig, child->sig_len, pub, publen);
     }
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ED25519, sizeof(OID_ED25519))) {
