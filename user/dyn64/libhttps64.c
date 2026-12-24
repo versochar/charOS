@@ -547,11 +547,11 @@ static void mgf1_pss(int hk, const u8 *seed, u32 slen, u8 *out, u32 olen) {
         done += n; ctr++;
     }
 }
-/* RSASSA-PSS dogrulama (TLS 1.3 CertificateVerify; salt = hash uzunlugu). */
-static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
-                          u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
+/* RSASSA-PSS dogrulama: hash, MGF1 hash ve salt uzunlugu parametrik. */
+static int rsa_verify_pss_ex(int hk, int mgf_hk, u32 salt_len, const u8 *msg, u32 mlen,
+                             const u8 *sig, u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
     if (!msg || !sig || !mod || modlen < 96 || modlen > 512 || siglen != modlen ||
-        hk < 0 || hk > 2)
+        hk < 0 || hk > 2 || mgf_hk < 0 || mgf_hk > 2 || salt_len > 512)
         return -1;
     int modbits = (int)modlen * 8;
     if (mod[0] & 0x80) modbits = (int)modlen * 8;
@@ -559,9 +559,9 @@ static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
     int emBits = modbits - 1;
     int emLen = (emBits + 7) / 8;
     if (emLen > (int)modlen) return -1;
-    u8 dec[512];
+    static u8 dec[512];
     if (rsa_pub_enc(sig, siglen, mod, modlen, exp, dec) != 0) return -1;
-    int hLen = (int)pss_hash_len(hk), sLen = hLen;
+    int hLen = (int)pss_hash_len(hk), sLen = (int)salt_len;
     if (emLen < 2 + hLen + sLen) return -1;
     const u8 *em = dec + (modlen - (u32)emLen);
     if (em[emLen - 1] != 0xbc) return -1;
@@ -569,8 +569,8 @@ static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
     if (em[0] & 0x80) return -1; /* emBits < emLen*8 */
     const u8 *maskedDB = em;
     const u8 *H = em + dbLen;
-    u8 dbMask[512], DB[512];
-    mgf1_pss(hk, H, (u32)hLen, dbMask, (u32)dbLen);
+    static u8 dbMask[512], DB[512];
+    mgf1_pss(mgf_hk, H, (u32)hLen, dbMask, (u32)dbLen);
     for (int i = 0; i < dbLen; i++) DB[i] = (u8)(maskedDB[i] ^ dbMask[i]);
     int unused = 8 * emLen - emBits;
     if (unused > 0) DB[0] &= (u8)(0xFF >> unused);
@@ -579,13 +579,20 @@ static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
     for (int i = 0; i < psLen; i++) if (DB[i] != 0) return -1;
     if (DB[psLen] != 0x01) return -1;
     const u8 *salt = DB + psLen + 1;
-    u8 mHash[64], mprime[8 + 64 + 64], H2[64];
+    static u8 mHash[64], mprime[8 + 64 + 512], H2[64];
     pss_hash_buf(hk, msg, mlen, mHash);
     for (int i = 0; i < 8; i++) mprime[i] = 0;
-    for (int i = 0; i < hLen; i++) { mprime[8 + i] = mHash[i]; mprime[8 + hLen + i] = salt[i]; }
-    pss_hash_buf(hk, mprime, (u32)(8 + 2 * hLen), H2);
+    for (int i = 0; i < hLen; i++) mprime[8 + i] = mHash[i];
+    for (int i = 0; i < sLen; i++) mprime[8 + hLen + i] = salt[i];
+    pss_hash_buf(hk, mprime, (u32)(8 + hLen + sLen), H2);
     u8 diff = 0; for (int i = 0; i < hLen; i++) diff |= (u8)(H[i] ^ H2[i]);
     return diff == 0 ? 0 : -1;
+}
+static int rsa_verify_pss(int hk, const u8 *msg, u32 mlen, const u8 *sig,
+                          u32 siglen, const u8 *mod, u32 modlen, u32 exp) {
+    if (hk < 0 || hk > 2) return -1;
+    return rsa_verify_pss_ex(hk, hk, pss_hash_len(hk), msg, mlen, sig, siglen,
+                             mod, modlen, exp);
 }
 
 /* ---- DER / X.509 ---- */
@@ -604,6 +611,8 @@ struct x509 {
     u16 ku_bits;
     int has_validity, has_bc, is_ca, has_pathlen, has_ku, has_san;
     int has_nc, has_eku, has_server_auth;
+    int has_pss_params, pss_hash, pss_mgf_hash;
+    u32 pss_salt_len;
 };
 static int der_tlv(const u8 *p, const u8 *end, u8 *tag, const u8 **val, u32 *len, const u8 **raw, u32 *rawlen) {
     if (p+2>end) return -1;
@@ -621,6 +630,11 @@ static const u8 OID_RSA_ENC[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01};
 static const u8 OID_SHA256_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b};
 static const u8 OID_SHA384_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0c};
 static const u8 OID_SHA512_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0d};
+static const u8 OID_RSASSA_PSS[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0a};
+static const u8 OID_MGF1[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x08};
+static const u8 OID_HASH_SHA256[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01};
+static const u8 OID_HASH_SHA384[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02};
+static const u8 OID_HASH_SHA512[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03};
 static const u8 OID_ECDSA_SHA256[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02};
 static const u8 OID_ECDSA_SHA384[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03};
 static const u8 OID_ECDSA_SHA512[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04};
@@ -737,6 +751,71 @@ static void x509_parse_extensions(struct x509 *c, const u8 *val, u32 len) {
         }
     }
 }
+/* Faz 4.30: X.509 RSASSA-PSS-params (SHA-256/384/512 + MGF1 + salt/trailer). */
+static int x509_hash_algid(const u8 *alg, u32 len) {
+    const u8 *p = alg, *end = alg + len, *v, *oid; u32 vl, ol; u8 tag;
+    if (der_tlv(p, end, &tag, &v, &vl, 0, 0) != 0 || tag != 0x30) return -1;
+    p = v; end = v + vl;
+    if (der_tlv(p, end, &tag, &oid, &ol, 0, 0) != 0 || tag != 0x06) return -1;
+    if (bw_eq(oid, ol, OID_HASH_SHA256, sizeof(OID_HASH_SHA256))) return 0;
+    if (bw_eq(oid, ol, OID_HASH_SHA384, sizeof(OID_HASH_SHA384))) return 1;
+    if (bw_eq(oid, ol, OID_HASH_SHA512, sizeof(OID_HASH_SHA512))) return 2;
+    return -1;
+}
+static int x509_parse_pss_params(struct x509 *c, const u8 *params, u32 plen) {
+    const u8 *p = params, *end = params + plen, *outer, *oraw;
+    u32 outerlen, orawlen; u8 tag;
+    if (der_tlv(p, end, &tag, &outer, &outerlen, &oraw, &orawlen) != 0 ||
+        tag != 0x30 || oraw + orawlen != end) return -1;
+    const u8 *q = outer, *qe = outer + outerlen;
+    int hash_id = -1, mgf_hash = -1;
+    u32 salt = 20; /* RFC 8017 varsayilani; SHA-1 desteklenmedigi icin hash zorunlu */
+    while (q < qe) {
+        const u8 *f, *raw; u32 fl, rawlen;
+        if (der_tlv(q, qe, &tag, &f, &fl, &raw, &rawlen) != 0) return -1;
+        q += rawlen;
+        if (tag == 0xA0) {
+            const u8 *ival, *iraw; u32 ivl, irawlen; u8 it;
+            if (der_tlv(f, f + fl, &it, &ival, &ivl, &iraw, &irawlen) != 0 || it != 0x30)
+                return -1;
+            hash_id = x509_hash_algid(iraw, irawlen);
+            if (hash_id < 0) return -1;
+        } else if (tag == 0xA1) {
+            const u8 *val, *mraw, *moid; u32 vl, mrawlen, mol; u8 mt;
+            if (der_tlv(f, f + fl, &mt, &val, &vl, &mraw, &mrawlen) != 0 || mt != 0x30)
+                return -1;
+            const u8 *mp = val, *me = val + vl;
+            if (der_tlv(mp, me, &mt, &moid, &mol, &mraw, &mrawlen) != 0 || mt != 0x06)
+                return -1;
+            if (!bw_eq(moid, mol, OID_MGF1, sizeof(OID_MGF1))) return -1;
+            mp += mrawlen;
+            if (der_tlv(mp, me, &mt, &val, &vl, &mraw, &mrawlen) != 0 || mt != 0x30)
+                return -1;
+            mgf_hash = x509_hash_algid(mraw, mrawlen);
+            if (mgf_hash < 0) return -1;
+        } else if (tag == 0xA2) {
+            const u8 *iv, *iraw; u32 ivl, irawlen; u8 it;
+            if (der_tlv(f, f + fl, &it, &iv, &ivl, &iraw, &irawlen) != 0 ||
+                it != 0x02 || ivl < 1 || ivl > 4) return -1;
+            u32 sv = 0;
+            for (u32 i = 0; i < ivl; i++) sv = (sv << 8) | iv[i];
+            if (sv > 512) return -1;
+            salt = sv;
+        } else if (tag == 0xA3) {
+            const u8 *iv, *iraw; u32 ivl, irawlen; u8 it;
+            if (der_tlv(f, f + fl, &it, &iv, &ivl, &iraw, &irawlen) != 0 ||
+                it != 0x02 || ivl != 1 || iv[0] != 1) return -1;
+        } else {
+            return -1;
+        }
+    }
+    if (hash_id < 0 || mgf_hash < 0) return -1;
+    c->pss_hash = hash_id;
+    c->pss_mgf_hash = mgf_hash;
+    c->pss_salt_len = salt;
+    c->has_pss_params = 1;
+    return 0;
+}
 static int x509_parse(const u8 *der, u32 len, struct x509 *c) {
     for (u32 i=0;i<sizeof(*c);i++) ((u8*)c)[i]=0;
     const u8 *outer; u32 olen; u8 tag;
@@ -759,6 +838,9 @@ static int x509_parse(const u8 *der, u32 len, struct x509 *c) {
         const u8 *q=alg, *qe=alg+alglen, *oid; u32 oidlen;
         if (der_tlv(q,qe,&tag,&oid,&oidlen,0,0)!=0 || tag!=0x06) return -1;
         c->sig_oid=oid; c->sig_oid_len=oidlen;
+        q = oid + oidlen;
+        if (bw_eq(oid,oidlen,OID_RSASSA_PSS,sizeof(OID_RSASSA_PSS)) && q < qe)
+            (void)x509_parse_pss_params(c, q, (u32)(qe - q));
     }
     if (der_tlv(p,end,&tag,&sigbits,&sblen,0,0)!=0 || tag!=0x03 || sblen<2) return -1;
     c->sig=sigbits+1; c->sig_len=sblen-1;
@@ -2090,6 +2172,14 @@ static int x509_verify_signed(const struct x509 *child, const struct x509 *issue
         bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA384_RSA, sizeof(OID_SHA384_RSA)) ||
         bw_eq(child->sig_oid, child->sig_oid_len, OID_SHA512_RSA, sizeof(OID_SHA512_RSA)))
         return rsa_verify_cert(child, issuer);
+    if (bw_eq(child->sig_oid, child->sig_oid_len, OID_RSASSA_PSS, sizeof(OID_RSASSA_PSS))) {
+        if (!child->has_pss_params) return -1;
+        const u8 *mn=0; u32 mlen=0, exp=0;
+        if (x509_pubkey(issuer, &mn, &mlen, &exp) != 0) return -1;
+        return rsa_verify_pss_ex(child->pss_hash, child->pss_mgf_hash, child->pss_salt_len,
+                                 child->tbs, child->tbs_len, child->sig, child->sig_len,
+                                 mn, mlen, exp);
+    }
     if (bw_eq(child->sig_oid, child->sig_oid_len, OID_ECDSA_SHA256, sizeof(OID_ECDSA_SHA256))) {
         const u8 *pub=0; u32 publen=0;
         if (x509_ec_pubkey(issuer, &pub, &publen) != 0) return -1;

@@ -501,6 +501,12 @@ def main():
                       b"P384-LEAF-CV-OK\n")
     serve_tls13_ecdsa(18489, os.path.join(CERTS, "p384-full-leaf.crt"), os.path.join(CERTS, "p384-server.key"),
                       b"P384-FULL-CHAIN-OK\n")
+    serve_tls13_ecdsa(18492, os.path.join(CERTS, "rsapss-sha256-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"RSAPSS-SHA256-CERT-OK\n")
+    serve_tls13_ecdsa(18493, os.path.join(CERTS, "rsapss-sha384-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"RSAPSS-SHA384-CERT-OK\n")
+    serve_tls13_ecdsa(18494, os.path.join(CERTS, "rsapss-sha512-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"RSAPSS-SHA512-CERT-OK\n")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -908,6 +914,15 @@ def main():
         txt = wait_seen(b"P384-FULL-CHAIN-OK")
         check("P-384 kok -> P-384 yaprak tam zincir + CertificateVerify",
               b"[CURL] HTTPS OK status=200" in txt and b"P384-FULL-CHAIN-OK" in txt, txt[-1400:])
+        for port, marker, label in [
+            (18492, b"RSAPSS-SHA256-CERT-OK", "X.509 RSASSA-PSS SHA256 sertifika imzasi"),
+            (18493, b"RSAPSS-SHA384-CERT-OK", "X.509 RSASSA-PSS SHA384 sertifika imzasi"),
+            (18494, b"RSAPSS-SHA512-CERT-OK", "X.509 RSASSA-PSS SHA512 sertifika imzasi"),
+        ]:
+            ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+            t.cmd(f"exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:{port}/")
+            txt = wait_seen(marker, timeout=8.0)
+            check(label, txt.count(b"[CURL] HTTPS OK status=200") > ok0 and marker in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)
