@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Faz 4.1: in-image TLS/CA + wcurl64dyn HTTPS testi (yerel TLS 1.2 sunucusu)."""
 import gzip, os, shutil, socket, ssl, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qmp_common import QMPClient
 
@@ -511,6 +512,32 @@ def main():
                       b"CRL-GOOD-OK\n")
     serve_tls13_ecdsa(18496, os.path.join(CERTS, "crl-revoked-server.crt"), os.path.join(CERTS, "server.key"),
                       b"CRL-REVOKED-CERT-OK\n")
+    serve_tls13_ecdsa(18497, os.path.join(CERTS, "cdp-good-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"CDP-GOOD-OK\n")
+    serve_tls13_ecdsa(18498, os.path.join(CERTS, "cdp-revoked-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"CDP-REVOKED-CERT-OK\n")
+    serve_tls13_ecdsa(18499, os.path.join(CERTS, "cdp-missing-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"CDP-MISSING-CERT-OK\n")
+    CRL_HTTP = {"test": 0, "missing": 0}
+    class CrlHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/test.crl":
+                CRL_HTTP["test"] += 1
+                data = open(os.path.join(CERTS, "crl-server.pem"), "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pkix-crl")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                CRL_HTTP["missing"] += 1
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        def log_message(self, fmt, *args):
+            pass
+    crlhttpsrv = ThreadingHTTPServer(("127.0.0.1", 18080), CrlHandler)
+    threading.Thread(target=crlhttpsrv.serve_forever, daemon=True).start()
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -945,6 +972,25 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18495/"
         txt = wait_seen(want, timeout=5.0)
         check("gecersiz CRL dosyasi reddedilir (fail-closed)", want in txt, txt[-1200:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        hits0 = CRL_HTTP["test"]
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18497/")
+        txt = wait_seen(b"CDP-GOOD-OK", timeout=5.0)
+        check("CDP otomatik CRL indirme + iyi sertifika kabulu",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"CDP-GOOD-OK" in txt and
+              CRL_HTTP["test"] > hits0, txt[-1400:])
+        hits0 = CRL_HTTP["test"]
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18498/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18498/"
+        txt = wait_seen(want, timeout=5.0)
+        check("CDP otomatik CRL indirme + revoked reddi",
+              want in txt and CRL_HTTP["test"] > hits0, txt[-1200:])
+        hits0 = CRL_HTTP["missing"]
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18499/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18499/"
+        txt = wait_seen(want, timeout=5.0)
+        check("CDP CRL indirilemezse fail-closed",
+              want in txt and CRL_HTTP["missing"] > hits0, txt[-1200:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)
@@ -978,6 +1024,8 @@ def main():
         except Exception:
             try: rsa384srv.kill()
             except Exception: pass
+        try: crlhttpsrv.shutdown(); crlhttpsrv.server_close()
+        except Exception: pass
         try: proc.terminate(); proc.wait(timeout=3)
         except Exception:
             try: proc.kill()

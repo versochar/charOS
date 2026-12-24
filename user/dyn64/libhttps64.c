@@ -614,6 +614,8 @@ struct x509 {
     int has_nc, has_eku, has_server_auth;
     int has_pss_params, pss_hash, pss_mgf_hash;
     u32 pss_salt_len;
+    char cdp_uri[160];
+    int has_cdp;
 };
 struct x509_crl {
     const u8 *tbs; u32 tbs_len;
@@ -742,6 +744,38 @@ static void x509_parse_extensions(struct x509 *c, const u8 *val, u32 len) {
             const u8 *bp = v, *be = v + vlen, *bs; u32 bsl; u8 bt;
             if (der_tlv(bp, be, &bt, &bs, &bsl, 0, 0) == 0 && bt == 0x30) {
                 c->has_san = 1; c->san = bs; c->san_len = bsl;
+            }
+        } else if (oid[2] == 0x1f) { /* Faz 4.32: cRLDistributionPoints */
+            const u8 *bp = v, *be = v + vlen, *bs; u32 bsl; u8 bt;
+            if (der_tlv(bp, be, &bt, &bs, &bsl, 0, 0) != 0 || bt != 0x30) continue;
+            const u8 *q = bs, *qe = bs + bsl;
+            while (q < qe) {
+                const u8 *dp, *dpraw; u32 dpl, dprl; u8 dt;
+                if (der_tlv(q, qe, &dt, &dp, &dpl, &dpraw, &dprl) != 0 || dt != 0x30)
+                    break;
+                q += dprl;
+                const u8 *r = dp, *re = dp + dpl;
+                while (r < re) {
+                    const u8 *f, *fraw; u32 fl, frl; u8 ft;
+                    if (der_tlv(r, re, &ft, &f, &fl, &fraw, &frl) != 0) break;
+                    r += frl;
+                    if (ft != 0xA0) continue;
+                    const u8 *dn, *dnraw; u32 dnl, dnrl; u8 dnt;
+                    if (der_tlv(f, f + fl, &dnt, &dn, &dnl, &dnraw, &dnrl) != 0 ||
+                        dnt != 0xA0) continue;
+                    const u8 *gn = dn, *gne = dn + dnl;
+                    while (gn < gne && !c->has_cdp) {
+                        const u8 *g, *graw; u32 gl, grl; u8 gt;
+                        if (der_tlv(gn, gne, &gt, &g, &gl, &graw, &grl) != 0) break;
+                        gn += grl;
+                        if (gt != 0x86 || gl == 0 || gl >= sizeof(c->cdp_uri)) continue;
+                        for (u32 i = 0; i < gl; i++) c->cdp_uri[i] = (char)g[i];
+                        c->cdp_uri[gl] = 0;
+                        c->has_cdp = 1;
+                    }
+                    if (c->has_cdp) break;
+                }
+                if (c->has_cdp) break;
             }
         } else if (oid[2] == 0x25) { /* Faz 4.26: extKeyUsage */
             const u8 *bp = v, *be = v + vlen, *bs; u32 bsl; u8 bt;
@@ -2350,25 +2384,111 @@ static int x509_load_trust_path(const char *ca_path, struct x509 *out, int max) 
     if (n < 0) n = x509_load_trust_file("/boot/apps/ca.pem", out, max);
     return n;
 }
-/* Faz 4.31: CRL dosyasi yukle (PEM X509 CRL veya DER) ve zincirde dogrula. */
+/* Faz 4.31/4.32: CRL dosyasi/HTTP CDP yukle (PEM X509 CRL veya DER) ve dogrula. */
 static u8 g_crl_der[4096];
+static int x509_parse_crl_mem(const u8 *raw, long n, struct x509_crl *out, u8 *buf, u32 cap) {
+    if (!raw || n <= 0) return -1;
+    int len = -1;
+    if (raw[0] == 0x30) {
+        if ((u64)n > (u64)cap) return -1;
+        for (long i = 0; i < n; i++) buf[i] = raw[i];
+        len = (int)n;
+    } else {
+        int pos = 0;
+        len = pem_next_crl(raw, (int)n, &pos, buf, cap);
+    }
+    if (len <= 0) return -1;
+    return x509_parse_crl(buf, (u32)len, out);
+}
 static int x509_load_crl_file(const char *path, struct x509_crl *out) {
     int fd=open(path,O_RDONLY);
     if (fd<0) return -1;
     static u8 raw[16384];
     long n=read(fd,raw,sizeof(raw)); close(fd);
     if (n<=0) return -1;
-    int len=-1;
-    if (raw[0]==0x30) {
-        if ((u64)n > sizeof(g_crl_der)) return -1;
-        for (long i=0;i<n;i++) g_crl_der[i]=raw[i];
-        len=(int)n;
-    } else {
-        int pos=0;
-        len=pem_next_crl(raw,(int)n,&pos,g_crl_der,sizeof(g_crl_der));
+    return x509_parse_crl_mem(raw, n, out, g_crl_der, sizeof(g_crl_der));
+}
+static u8 g_cdp_crl_raw[8192];
+static u8 g_cdp_crl_der[4096];
+static int cdp_http_get(const char *uri, u8 *out, u32 cap, u32 *outlen) {
+    if (!uri || strncmp(uri, "http://", 7) != 0) return -1;
+    const char *p = uri + 7, *slash = 0;
+    for (const char *q = p; *q; q++) if (*q == '/') { slash = q; break; }
+    u32 hpl = slash ? (u32)(slash - p) : (u32)strlen(p);
+    if (hpl == 0 || hpl >= 96) return -1;
+    char hostport[96];
+    for (u32 i = 0; i < hpl; i++) hostport[i] = p[i];
+    hostport[hpl] = 0;
+    const char *colon = 0;
+    for (u32 i = 0; i < hpl; i++) if (hostport[i] == ':') colon = &hostport[i];
+    u32 hl = colon ? (u32)(colon - hostport) : hpl;
+    if (hl == 0 || hl >= 64) return -1;
+    char host[64];
+    for (u32 i = 0; i < hl; i++) host[i] = hostport[i];
+    host[hl] = 0;
+    u16 port = 80;
+    if (colon) {
+        const char *ps = colon + 1; u32 pv = 0;
+        if (!*ps) return -1;
+        for (; *ps; ps++) {
+            if (*ps < '0' || *ps > '9') return -1;
+            pv = pv * 10 + (u32)(*ps - '0');
+            if (pv > 65535) return -1;
+        }
+        if (pv == 0) return -1;
+        port = (u16)pv;
     }
-    if (len<=0) return -1;
-    return x509_parse_crl(g_crl_der,(u32)len,out);
+    int fd = (int)socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in sa;
+    for (u32 i = 0; i < sizeof(sa); i++) ((u8 *)&sa)[i] = 0;
+    sa.sin_family = AF_INET; sa.sin_port = htons(port);
+    u32 ip = inet_addr(host);
+    if (ip == 0xffffffffu) { close(fd); return -1; }
+    sa.sin_addr.s_addr = ip;
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
+    char req[400];
+    int rl = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                      slash ? slash : "/", host);
+    if (rl <= 0 || (u32)rl >= sizeof(req)) { close(fd); return -1; }
+    u32 sent = 0;
+    while (sent < (u32)rl) {
+        long w = send(fd, req + sent, (u32)rl - sent, 0);
+        if (w <= 0) { close(fd); return -1; }
+        sent += (u32)w;
+    }
+    u32 got = 0;
+    while (got < cap) {
+        struct pollfd pf; pf.fd = fd; pf.events = POLLIN; pf.revents = 0;
+        long pr = u_poll(&pf, 1, 3000);
+        if (pr <= 0) break;
+        long r = recv(fd, out + got, cap - got, 0);
+        if (r <= 0) break;
+        got += (u32)r;
+    }
+    close(fd);
+    if (got < 13) return -1;
+    if (!(out[0]=='H'&&out[1]=='T'&&out[2]=='T'&&out[3]=='P'&&out[4]=='/'&&
+          out[8]==' '&&out[9]=='2'&&out[10]=='0'&&out[11]=='0')) return -1;
+    u32 hend = 0; int found = 0;
+    for (u32 i = 0; i + 4 <= got; i++) {
+        if (out[i]=='\r'&&out[i+1]=='\n'&&out[i+2]=='\r'&&out[i+3]=='\n') {
+            hend = i + 4; found = 1; break;
+        }
+    }
+    if (!found || hend >= got) return -1;
+    u32 blen = got - hend;
+    if (outlen) *outlen = blen;
+    /* govdeyi bastan tasi */
+    for (u32 i = 0; i < blen; i++) out[i] = out[hend + i];
+    return 0;
+}
+static int x509_fetch_crl_cdp(const char *uri, struct x509_crl *out) {
+    u32 rlen = 0;
+    if (cdp_http_get(uri, g_cdp_crl_raw, sizeof(g_cdp_crl_raw), &rlen) != 0) return -1;
+    return x509_parse_crl_mem(g_cdp_crl_raw, (long)rlen, out,
+                              g_cdp_crl_der, sizeof(g_cdp_crl_der));
 }
 static int x509_crl_check(const struct x509_crl *crl, const struct x509 *leaf,
                           const struct x509 *path[], int plen) {
@@ -2536,7 +2656,13 @@ static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, 
             }
         }
     }
-    if (crl && x509_crl_check(crl, leaf, path, plen) != 0) return -1;
+    const struct x509_crl *effective_crl = crl;
+    struct x509_crl cdp_crl;
+    if (!effective_crl && leaf->has_cdp) {
+        if (x509_fetch_crl_cdp(leaf->cdp_uri, &cdp_crl) != 0) return -1;
+        effective_crl = &cdp_crl;
+    }
+    if (effective_crl && x509_crl_check(effective_crl, leaf, path, plen) != 0) return -1;
     return 0;
 }
 
