@@ -647,6 +647,7 @@ static const u8 OID_MGF1[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x08};
 static const u8 OID_HASH_SHA256[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01};
 static const u8 OID_HASH_SHA384[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02};
 static const u8 OID_HASH_SHA512[9]={0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03};
+static const u8 OID_OCSP_BASIC[9]={0x2b,0x06,0x01,0x05,0x05,0x07,0x30,0x01,0x01};
 static const u8 OID_ECDSA_SHA256[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02};
 static const u8 OID_ECDSA_SHA384[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x03};
 static const u8 OID_ECDSA_SHA512[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x04};
@@ -2593,9 +2594,131 @@ static int x509_nc_check_name(const u8 *nc, u32 nclen, u8 ntag,
     if (permitted_present && !permitted_match) return 0;
     return 1;
 }
+/* Faz 4.33: OCSP stapling (BasicOCSPResponse) doğrulaması. */
+static int x509_spki_key_hash(const struct x509 *c, u8 out[32]) {
+    const u8 *p=c->spki, *end=p+c->spki_len, *v, *bs; u32 vl, bsl; u8 tag;
+    if (der_tlv(p,end,&tag,&v,&vl,0,0)!=0 || tag!=0x30) return -1;
+    p=v; end=v+vl;
+    if (der_tlv(p,end,&tag,&v,&vl,0,0)!=0 || tag!=0x30) return -1;
+    p=v+vl;
+    if (der_tlv(p,end,&tag,&bs,&bsl,0,0)!=0 || tag!=0x03 || bsl<2 || bs[0]!=0) return -1;
+    sha256_buf(bs+1,bsl-1,out);
+    return 0;
+}
+static int x509_ocsp_check(const u8 *der, u32 derlen, const struct x509 *leaf,
+                           const struct x509 *path[], int plen) {
+    if (!der || derlen < 32 || plen < 2) return -1;
+    const u8 *outer, *v, *raw; u32 olen, vl, rawl; u8 tag;
+    if (der_tlv(der,der+derlen,&tag,&outer,&olen,0,0)!=0 || tag!=0x30) return -1;
+    const u8 *p=outer, *end=outer+olen;
+    if (der_tlv(p,end,&tag,&v,&vl,&raw,&rawl)!=0 || tag!=0x0A || vl!=1 || v[0]!=0)
+        return -1;
+    p += rawl;
+    if (der_tlv(p,end,&tag,&v,&vl,&raw,&rawl)!=0 || tag!=0xA0) return -1;
+    p += rawl;
+    const u8 *rb=v, *rbe=v+vl, *rv, *rraw; u32 rvl, rrawl; u8 rt;
+    if (der_tlv(rb,rbe,&rt,&rv,&rvl,&rraw,&rrawl)!=0 || rt!=0x30) return -1;
+    const u8 *q=rv, *qe=rv+rvl;
+    if (der_tlv(q,qe,&rt,&v,&vl,&raw,&rawl)!=0 || rt!=0x06 ||
+        !bw_eq(v,vl,OID_OCSP_BASIC,sizeof(OID_OCSP_BASIC))) return -1;
+    q += rawl;
+    if (der_tlv(q,qe,&rt,&v,&vl,&raw,&rawl)!=0 || rt!=0x04) return -1;
+    const u8 *bo=v, *boe=v+vl, *bc, *tbs, *tbsraw; u32 bcl, tbsl, tbsrawl;
+    if (der_tlv(bo,boe,&rt,&bc,&bcl,&raw,&rawl)!=0 || rt!=0x30) return -1;
+    const u8 *bq=bc, *bqe=bc+bcl;
+    if (der_tlv(bq,bqe,&rt,&tbs,&tbsl,&tbsraw,&tbsrawl)!=0 || rt!=0x30) return -1;
+    const u8 *bp=tbsraw+tbsrawl, *alg, *sigbits, *sigraw; u32 algl, sblen, sigrawl;
+    if (der_tlv(bp,bqe,&rt,&alg,&algl,&sigraw,&sigrawl)!=0 || rt!=0x30) return -1;
+    bp += sigrawl;
+    if (der_tlv(bp,bqe,&rt,&sigbits,&sblen,&raw,&rawl)!=0 || rt!=0x03 ||
+        sblen<2 || sigbits[0]!=0) return -1;
+    const u8 *aq=alg, *aqe=alg+algl, *sigoid; u32 sigoidl;
+    if (der_tlv(aq,aqe,&rt,&sigoid,&sigoidl,0,0)!=0 || rt!=0x06) return -1;
+    /* Yalnız issuer tarafından doğrudan imzalanmış yanıt (gömülü responder yok). */
+    struct x509 tmp;
+    for (u32 i=0;i<sizeof(tmp);i++) ((u8*)&tmp)[i]=0;
+    tmp.tbs=tbsraw; tmp.tbs_len=tbsrawl;
+    tmp.sig=sigbits+1; tmp.sig_len=sblen-1;
+    tmp.sig_oid=sigoid; tmp.sig_oid_len=sigoidl;
+    const struct x509 *issuer=path[1];
+    if (x509_verify_signed(&tmp,issuer)!=0) return -1;
+    /* ResponseData */
+    const u8 *t=tbs, *te=tbs+tbsl;
+    if (der_tlv(t,te,&rt,&v,&vl,&raw,&rawl)!=0) return -1;
+    t += rawl;
+    if (rt==0xA0) {
+        if (der_tlv(t,te,&rt,&v,&vl,&raw,&rawl)!=0) return -1;
+        t += rawl;
+    }
+    if (rt!=0xA1) return -1; /* byName; byKey desteklenmiyor */
+    if (!bw_eq(v,vl,issuer->subject,issuer->subject_len)) return -1;
+    if (der_tlv(t,te,&rt,&v,&vl,&raw,&rawl)!=0 || rt!=0x18) return -1;
+    i64 produced=x509_parse_time(v,vl);
+    if (produced<0) return -1;
+    (void)produced;
+    t += rawl;
+    if (der_tlv(t,te,&rt,&v,&vl,&raw,&rawl)!=0 || rt!=0x30) return -1;
+    const u8 *resp=v, *respe=v+vl;
+    u8 iname[32], ikey[32];
+    sha256_buf(issuer->subject,issuer->subject_len,iname);
+    if (x509_spki_key_hash(issuer,ikey)!=0) return -1;
+    int found=0;
+    while (resp<respe) {
+        const u8 *sr, *srraw; u32 srl, srrawl; u8 st;
+        if (der_tlv(resp,respe,&st,&sr,&srl,&srraw,&srrawl)!=0 || st!=0x30) return -1;
+        resp += srrawl;
+        const u8 *sq=sr, *sqe=sr+srl, *cid, *cidraw; u32 cidl, cidrawl; u8 ct;
+        if (der_tlv(sq,sqe,&ct,&cid,&cidl,&cidraw,&cidrawl)!=0 || ct!=0x30) return -1;
+        sq += cidrawl;
+        const u8 *cq=cid, *cqe=cid+cidl, *cv, *craw; u32 cvl, crawl; u8 ct2;
+        if (der_tlv(cq,cqe,&ct2,&cv,&cvl,&craw,&crawl)!=0 || ct2!=0x30) return -1;
+        const u8 *hq=cv, *hqe=cv+cvl, *hoid; u32 hoidl;
+        if (der_tlv(hq,hqe,&ct2,&hoid,&hoidl,0,0)!=0 || ct2!=0x06 ||
+            !bw_eq(hoid,hoidl,OID_HASH_SHA256,sizeof(OID_HASH_SHA256))) return -1;
+        cq += crawl;
+        if (der_tlv(cq,cqe,&ct2,&cv,&cvl,&craw,&crawl)!=0 || ct2!=0x04 || cvl!=32 ||
+            !bw_eq(cv,32,iname,32)) return -1;
+        cq += crawl;
+        if (der_tlv(cq,cqe,&ct2,&cv,&cvl,&craw,&crawl)!=0 || ct2!=0x04 || cvl!=32 ||
+            !bw_eq(cv,32,ikey,32)) return -1;
+        cq += crawl;
+        if (der_tlv(cq,cqe,&ct2,&cv,&cvl,&craw,&crawl)!=0 || ct2!=0x02) return -1;
+        const u8 *sv=cv; u32 svl=cvl;
+        while (svl>1 && *sv==0) { sv++; svl--; }
+        int match = leaf->serial_len && svl==leaf->serial_len &&
+                    bw_eq(sv,svl,leaf->serial,leaf->serial_len);
+        if (der_tlv(sq,sqe,&ct,&cv,&cvl,&craw,&crawl)!=0) return -1;
+        if (!(ct==0x80 || ct==0x81 || ct==0x82)) return -1;
+        int is_good = (ct==0x80);
+        sq += crawl;
+        if (der_tlv(sq,sqe,&ct,&cv,&cvl,&craw,&crawl)!=0 || ct!=0x18) return -1;
+        i64 thisU=x509_parse_time(cv,cvl);
+        if (thisU<0) return -1;
+        sq += crawl;
+        i64 nextU=-1;
+        if (sq<sqe) {
+            const u8 *nv, *nraw; u32 nvl, nrawl; u8 nt;
+            if (der_tlv(sq,sqe,&nt,&nv,&nvl,&nraw,&nrawl)!=0) return -1;
+            if (nt==0xA0) {
+                const u8 *gv, *graw; u32 gvl, grawl; u8 gt;
+                if (der_tlv(nv,nv+nvl,&gt,&gv,&gvl,&graw,&grawl)!=0 || gt!=0x18)
+                    return -1;
+                nextU=x509_parse_time(gv,gvl);
+                if (nextU<0) return -1;
+            }
+        }
+        if (match) {
+            if (!is_good) return -1;
+            i64 now=x509_now_epoch();
+            if (now<=0 || nextU<0 || now < thisU || now > nextU) return -1;
+            found=1;
+        }
+    }
+    return found ? 0 : -1;
+}
 static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, int ninter,
                              const struct x509 *trust, int ntrust,
-                             const struct x509_crl *crl) {
+                             const struct x509_crl *crl, const u8 *ocsp, u32 ocsp_len) {
     const struct x509 *path[X509_MAX_TRUST + X509_MAX_CHAIN];
     int plen = 0;
     const struct x509 *cur = leaf;
@@ -2663,6 +2786,7 @@ static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, 
         effective_crl = &cdp_crl;
     }
     if (effective_crl && x509_crl_check(effective_crl, leaf, path, plen) != 0) return -1;
+    if (ocsp && ocsp_len && x509_ocsp_check(ocsp, ocsp_len, leaf, path, plen) != 0) return -1;
     return 0;
 }
 
@@ -2966,6 +3090,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
         ext[el++] = 0x04; ext[el++] = 0x01; ext[el++] = 0x05; ext[el++] = 0x01;
         ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x05; ext[el++] = 0x03;
         ext[el++] = 0x08; ext[el++] = 0x07;
+        ext[el++] = 0; ext[el++] = 5; ext[el++] = 0; ext[el++] = 5;
+        ext[el++] = 1; ext[el++] = 0; ext[el++] = 0; ext[el++] = 0; ext[el++] = 0;
         ext[el++] = 0; ext[el++] = 0x33; ext[el++] = 0; ext[el++] = 38;
         ext[el++] = 0; ext[el++] = 36; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 32;
@@ -3017,6 +3143,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     hkdf_expand_label(is384, s_hs, "iv", 0, 0, s_hiv, 12);
     u64 sseq = 0, cseq = 0;
     static u8 stream[16384]; u32 slen = 0;
+    static u8 ocsp_der[4096]; u32 ocsp_len = 0;
     int got_ee = 0, got_cert = 0, got_cv = 0, got_sfin = 0;
     int cert_verified = 0;
     u8 s_fin_hash[48];
@@ -3082,12 +3209,35 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
                 u32 extl = ((u32)b[pos] << 8) | b[pos + 1];
                 pos += 2;
                 if (pos + extl > list_end) return -25;
+                if (nchain == 1) { /* yaprak CertificateEntry uzantilari */
+                    const u8 *ep = b + pos, *eend = ep + extl;
+                    while (ep + 4 <= eend) {
+                        u32 et = ((u32)ep[0] << 8) | ep[1];
+                        u32 el = ((u32)ep[2] << 8) | ep[3]; ep += 4;
+                        if (ep + el > eend) return -25;
+                        if (et == 5 && el > 0) {
+                            const u8 *od = ep; u32 ol = el;
+                            if (ol >= 4 && od[0] == 1) {
+                                u32 dl = ((u32)od[1] << 16) | ((u32)od[2] << 8) | od[3];
+                                if (dl == ol - 4) { od += 4; ol = dl; }
+                            } else if (ol >= 3) {
+                                u32 dl = ((u32)od[0] << 16) | ((u32)od[1] << 8) | od[2];
+                                if (dl == ol - 3) { od += 3; ol = dl; }
+                            }
+                            if (ol == 0 || ol > sizeof(ocsp_der)) return -25;
+                            for (u32 i=0;i<ol;i++) ocsp_der[i]=od[i];
+                            ocsp_len=ol;
+                        }
+                        ep += el;
+                    }
+                }
                 pos += extl;
             }
             if (nchain == 0 || pos != list_end) return -25;
             if (x509_verify_chain(&chain[0], nchain > 1 ? &chain[1] : &chain[0],
                                   nchain - 1, trust, ntrust,
-                                  have_crl ? &crl : 0) != 0) return -14;
+                                  have_crl ? &crl : 0, ocsp_len ? ocsp_der : 0, ocsp_len) != 0)
+                return -14;
             if (!x509_host_match(&chain[0], host)) return -15;
             srv = chain[0];
             got_cert = 1;
@@ -3335,7 +3485,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path, const ch
     }
     if (!got_sh || got_cert<=0 || nchain<=0) return -12;
     if (x509_verify_chain(&chain[0], nchain>1 ? &chain[1] : &chain[0],
-                          nchain-1, trust, ntrust, have_crl ? &crl : 0)!=0) return -14;
+                          nchain-1, trust, ntrust, have_crl ? &crl : 0, 0, 0)!=0) return -14;
     if (!x509_host_match(&chain[0],host)) return -15;
     srv=chain[0];
     const u8 *sn=0; u32 snl=0, se=0;
