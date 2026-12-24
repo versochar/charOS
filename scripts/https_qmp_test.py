@@ -469,6 +469,22 @@ def main():
           b"TLS12-ECDSA-CHACHA20-OK\n", "ECDHE-ECDSA-CHACHA20-POLY1305:@SECLEVEL=0")
     serve(18473, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"),
           b"TLS12-ECDSA-AES256-OK\n", "ECDHE-ECDSA-AES256-GCM-SHA384:@SECLEVEL=0")
+    serve_tls13_ecdsa(18474, os.path.join(CERTS, "eku-server.crt"), os.path.join(CERTS, "server.key"),
+                      b"EKU-SERVER-OK\n")
+    serve_tls13_ecdsa(18475, os.path.join(CERTS, "eku-client.crt"), os.path.join(CERTS, "server.key"),
+                      b"EKU-CLIENT-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18476, os.path.join(CERTS, "nc-good-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NC-GOOD-OK\n")
+    serve_tls13_ecdsa(18477, os.path.join(CERTS, "nc-bad-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NC-BAD-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18478, os.path.join(CERTS, "ncel-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NCEL-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18479, os.path.join(CERTS, "ncdns-good-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NCDNS-GOOD-OK\n")
+    serve_tls13_ecdsa(18480, os.path.join(CERTS, "ncdns-bad-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NCDNS-BAD-SHOULD-NOT-VERIFY\n")
+    serve_tls13_ecdsa(18481, os.path.join(CERTS, "ncdns-excl-bundle.crt"), os.path.join(CERTS, "server.key"),
+                      b"NCDNS-EXCL-SHOULD-NOT-VERIFY\n")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -784,6 +800,38 @@ def main():
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18466/"
         txt = wait_seen(want)
         check("pathLen:0 ihlali reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18474/")
+        txt = wait_seen(b"EKU-SERVER-OK")
+        check("EKU serverAuth sertifika kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"EKU-SERVER-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18475/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18475/"
+        txt = wait_seen(want)
+        check("EKU clientAuth-only sertifika reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18476/")
+        txt = wait_seen(b"NC-GOOD-OK")
+        check("nameConstraints permitted IP altinda yaprak kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"NC-GOOD-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18477/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18477/"
+        txt = wait_seen(want)
+        check("nameConstraints permitted disi IP reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18478/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18478/"
+        txt = wait_seen(want)
+        check("nameConstraints excluded IP reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18479/")
+        txt = wait_seen(b"NCDNS-GOOD-OK")
+        check("nameConstraints permitted DNS altinda yaprak kabul edilir",
+              b"[CURL] HTTPS OK status=200" in txt and b"NCDNS-GOOD-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18480/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18480/"
+        txt = wait_seen(want)
+        check("nameConstraints permitted disi DNS reddedilir", want in txt, txt[-1200:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18481/")
+        want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18481/"
+        txt = wait_seen(want)
+        check("nameConstraints excluded DNS reddedilir", want in txt, txt[-1200:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

@@ -567,11 +567,13 @@ struct x509 {
     const u8 *subject; u32 subject_len;
     const u8 *spki; u32 spki_len;
     const u8 *san; u32 san_len;
+    const u8 *nc; u32 nc_len;
     char cn[64];
     i64 not_before, not_after;
     u32 path_len;
     u16 ku_bits;
     int has_validity, has_bc, is_ca, has_pathlen, has_ku, has_san;
+    int has_nc, has_eku, has_server_auth;
 };
 static int der_tlv(const u8 *p, const u8 *end, u8 *tag, const u8 **val, u32 *len, const u8 **raw, u32 *rawlen) {
     if (p+2>end) return -1;
@@ -588,6 +590,8 @@ static int der_tlv(const u8 *p, const u8 *end, u8 *tag, const u8 **val, u32 *len
 static const u8 OID_RSA_ENC[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01};
 static const u8 OID_SHA256_RSA[9]={0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x0b};
 static const u8 OID_ECDSA_SHA256[8]={0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02};
+static const u8 OID_EKU_SERVER_AUTH[8]={0x2b,0x06,0x01,0x05,0x05,0x07,0x03,0x01};
+static const u8 OID_EKU_ANY[4]={0x55,0x1d,0x25,0x00};
 static int bw_eq(const u8 *a, u32 al, const u8 *b, u32 bl) {
     if (al!=bl) return 0; for (u32 i=0;i<al;i++) if (a[i]!=b[i]) return 0; return 1;
 }
@@ -681,6 +685,21 @@ static void x509_parse_extensions(struct x509 *c, const u8 *val, u32 len) {
             if (der_tlv(bp, be, &bt, &bs, &bsl, 0, 0) == 0 && bt == 0x30) {
                 c->has_san = 1; c->san = bs; c->san_len = bsl;
             }
+        } else if (oid[2] == 0x25) { /* Faz 4.26: extKeyUsage */
+            const u8 *bp = v, *be = v + vlen, *bs; u32 bsl; u8 bt;
+            c->has_eku = 1; c->has_server_auth = 0;
+            if (der_tlv(bp, be, &bt, &bs, &bsl, 0, 0) == 0 && bt == 0x30) {
+                const u8 *q = bs, *qe = bs + bsl, *ov; u32 ovl; u8 ot;
+                while (q < qe) {
+                    if (der_tlv(q, qe, &ot, &ov, &ovl, 0, 0) != 0 || ot != 0x06) break;
+                    if (bw_eq(ov, ovl, OID_EKU_SERVER_AUTH, sizeof(OID_EKU_SERVER_AUTH)) ||
+                        bw_eq(ov, ovl, OID_EKU_ANY, sizeof(OID_EKU_ANY)))
+                        c->has_server_auth = 1;
+                    q = ov + ovl;
+                }
+            }
+        } else if (oid[2] == 0x1e) { /* Faz 4.26: nameConstraints */
+            c->has_nc = 1; c->nc = v; c->nc_len = vlen;
         }
     }
 }
@@ -1780,6 +1799,74 @@ static int x509_load_trust_path(const char *ca_path, struct x509 *out, int max) 
     if (n < 0) n = x509_load_trust_file("/boot/apps/ca.pem", out, max);
     return n;
 }
+/* Faz 4.26: nameConstraints (IP ve DNS) alt agac dogrulamasi. */
+static int x509_ci_eq_n(const u8 *a, const u8 *b, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        u8 x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (u8)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (u8)(y + 32);
+        if (x != y) return 0;
+    }
+    return 1;
+}
+static int x509_nc_dns_match(const u8 *host, u32 hlen, const u8 *cons, u32 clen) {
+    if (!host || !cons || !clen) return 0;
+    int leading_dot = (cons[0] == '.');
+    if (leading_dot) {
+        if (hlen <= clen) return 0;
+        return x509_ci_eq_n(host + hlen - clen, cons, clen);
+    }
+    if (hlen == clen) return x509_ci_eq_n(host, cons, clen);
+    if (hlen > clen && host[hlen - clen - 1] == '.')
+        return x509_ci_eq_n(host + hlen - clen, cons, clen);
+    return 0;
+}
+static int x509_nc_check_name(const u8 *nc, u32 nclen, u8 ntag,
+                              const u8 *name, u32 namelen) {
+    const u8 *p = nc, *end = nc + nclen, *outer; u32 outerlen; u8 tag;
+    if (!nc || der_tlv(p, end, &tag, &outer, &outerlen, 0, 0) != 0 || tag != 0x30)
+        return -1;
+    p = outer; end = outer + outerlen;
+    int permitted_present = 0, permitted_match = 0;
+    while (p < end) {
+        const u8 *subtrees, *sraw; u32 slen, srawlen;
+        if (der_tlv(p, end, &tag, &subtrees, &slen, &sraw, &srawlen) != 0) return -1;
+        p += srawlen;
+        if (tag != 0xA0 && tag != 0xA1) continue;
+        int is_permitted = (tag == 0xA0);
+        /* [0]/[1] IMPLICIT GeneralSubtrees: icerik dogrudan GeneralSubtree SEQUENCE'leri. */
+        const u8 *q = subtrees, *qe = subtrees + slen; u8 gt;
+        while (q < qe) {
+            const u8 *st, *straw; u32 stlen, strawlen;
+            if (der_tlv(q, qe, &gt, &st, &stlen, &straw, &strawlen) != 0 || gt != 0x30)
+                return -1;
+            q += strawlen;
+            const u8 *gn, *gnraw; u32 gnlen, gnrawlen; u8 gnt;
+            if (der_tlv(st, st + stlen, &gnt, &gn, &gnlen, &gnraw, &gnrawlen) != 0)
+                return -1;
+            if (gnt != ntag) continue;
+            int m = 0;
+            if (ntag == 0x87 && namelen == 4) {
+                if (gnlen != 8) return -1;
+                m = 1;
+                for (int i = 0; i < 4; i++)
+                    if ((name[i] & gn[4 + i]) != (gn[i] & gn[4 + i])) { m = 0; break; }
+            } else if (ntag == 0x82) {
+                m = x509_nc_dns_match(name, namelen, gn, gnlen);
+            } else {
+                continue;
+            }
+            if (is_permitted) {
+                permitted_present = 1;
+                if (m) permitted_match = 1;
+            } else if (m) {
+                return 0;
+            }
+        }
+    }
+    if (permitted_present && !permitted_match) return 0;
+    return 1;
+}
 static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, int ninter,
                              const struct x509 *trust, int ntrust) {
     const struct x509 *path[X509_MAX_TRUST + X509_MAX_CHAIN];
@@ -1816,12 +1903,31 @@ static int x509_verify_chain(const struct x509 *leaf, const struct x509 *inter, 
     /* Yaprak CA olmamali; keyUsage varsa dijital imza/sifreleme icermeli. */
     if (leaf->has_bc && leaf->is_ca) return -1;
     if (leaf->has_ku && !(leaf->ku_bits & 0x0003u)) return -1;
+    /* Faz 4.26: EKU varsa TLS sunucu dogrulamasi (serverAuth/anyEKU) icermeli. */
+    if (leaf->has_eku && !leaf->has_server_auth) return -1;
     /* Ust sertifikalar: CA:TRUE, keyCertSign (varsa), pathLen siniri. */
     for (int i = 1; i < plen; i++) {
         const struct x509 *c = path[i];
         if (!c->has_bc || !c->is_ca) return -1;
         if (c->has_ku && !(c->ku_bits & 0x0020u)) return -1;
         if (c->has_pathlen && (u32)(i - 1) > c->path_len) return -1;
+    }
+    /* Faz 4.26: CA nameConstraints -> altindaki sertifikalarin SAN adlari. */
+    for (int i = 1; i < plen; i++) {
+        const struct x509 *ca = path[i];
+        if (!ca->has_nc) continue;
+        for (int j = 0; j < i; j++) {
+            const struct x509 *sub = path[j];
+            if (!sub->has_san) continue;
+            const u8 *p = sub->san, *end = p + sub->san_len;
+            while (p < end) {
+                const u8 *gn, *raw; u32 gnl, rawlen; u8 gt;
+                if (der_tlv(p, end, &gt, &gn, &gnl, &raw, &rawlen) != 0) return -1;
+                p += rawlen;
+                if (gt != 0x87 && gt != 0x82) continue;
+                if (x509_nc_check_name(ca->nc, ca->nc_len, gt, gn, gnl) != 1) return -1;
+            }
+        }
     }
     return 0;
 }
