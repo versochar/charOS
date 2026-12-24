@@ -1100,15 +1100,14 @@ static int ecdsa_parse_sig(const u8 *sig, u32 siglen, bn *r, bn *s) {
     if (bn_cmp_n(r,P256_N,8)>=0 || bn_cmp_n(s,P256_N,8)>=0) return -1;
     return 0;
 }
-static int ecdsa_p256_verify_sha256(const u8 *msg, u32 mlen, const u8 *sig,
+static int ecdsa_p256_verify_digest(const u8 digest[32], const u8 *sig,
                                     u32 siglen, const u8 *pub, u32 publen) {
-    if (!msg || !sig || !pub || publen!=65 || pub[0]!=4) return -1;
+    if (!digest || !sig || !pub || publen!=65 || pub[0]!=4) return -1;
     static bn qx,qy;
     bn_from_be(pub+1,32,&qx); bn_from_be(pub+33,32,&qy);
     if (!p256_on_curve(&qx,&qy)) return -1;
     static bn r,s;
     if (ecdsa_parse_sig(sig,siglen,&r,&s)!=0) return -1;
-    u8 digest[32]; sha256_buf(msg,mlen,digest);
     static bn z,zn,w,u1,u2,tmp;
     bn_from_be(digest,32,&z); bn8_copy(&zn,&z);
     if (bn_cmp_n(&zn,P256_N,8)>=0) bn8_sub_raw(&zn,&zn,P256_N);
@@ -1129,6 +1128,19 @@ static int ecdsa_p256_verify_sha256(const u8 *msg, u32 mlen, const u8 *sig,
     bn8_copy(&xm,&ax);
     if (bn_cmp_n(&xm,P256_N,8)>=0) bn8_sub_raw(&xm,&xm,P256_N);
     return bn8_cmp(&xm,&r)==0 ? 0 : -1;
+}
+static int ecdsa_p256_verify_sha256(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[32]; sha256_buf(msg,mlen,digest);
+    return ecdsa_p256_verify_digest(digest,sig,siglen,pub,publen);
+}
+/* P-256 + SHA-384 (TLS 1.2 ecdsa_secp256r1_sha384): sol 32 bayt kullanilir. */
+static int ecdsa_p256_verify_sha384(const u8 *msg, u32 mlen, const u8 *sig,
+                                    u32 siglen, const u8 *pub, u32 publen) {
+    if (!msg) return -1;
+    u8 digest[48]; sha384_buf(msg,mlen,digest);
+    return ecdsa_p256_verify_digest(digest,sig,siglen,pub,publen);
 }
 /* Faz 4.24: P-256 ECDHE anahtar degisimi (TLS 1.2 ECDHE-ECDSA). */
 static int p256_random_scalar(u8 priv[32]) {
@@ -2063,7 +2075,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
     ch[cl++] = 3; ch[cl++] = 3;
     for (int i = 0; i < 32; i++) ch[cl++] = client_random[i];
     ch[cl++] = 0; /* legacy_session_id */
-    ch[cl++] = 0; ch[cl++] = 20;
+    ch[cl++] = 0; ch[cl++] = 22;
     ch[cl++] = 0x13; ch[cl++] = 0x01; /* TLS_AES_128_GCM_SHA256 */
     ch[cl++] = 0x13; ch[cl++] = 0x02; /* TLS_AES_256_GCM_SHA384 */
     ch[cl++] = 0x13; ch[cl++] = 0x03; /* TLS_CHACHA20_POLY1305_SHA256 */
@@ -2073,6 +2085,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
     ch[cl++] = 0xC0; ch[cl++] = 0x30; /* TLS1.2 ECDHE-RSA AES256-GCM-SHA384 */
     ch[cl++] = 0xCC; ch[cl++] = 0xA8; /* TLS1.2 ECDHE-RSA CHACHA20-POLY1305-SHA256 */
     ch[cl++] = 0xC0; ch[cl++] = 0x2B; /* TLS1.2 ECDHE-ECDSA AES128-GCM-SHA256 */
+    ch[cl++] = 0xC0; ch[cl++] = 0x2C; /* TLS1.2 ECDHE-ECDSA AES256-GCM-SHA384 */
     ch[cl++] = 0xCC; ch[cl++] = 0xA9; /* TLS1.2 ECDHE-ECDSA CHACHA20-POLY1305-SHA256 */
     ch[cl++] = 1; ch[cl++] = 0;
     {
@@ -2102,10 +2115,11 @@ static int tls13_connect(int fd, const char *host, const char *ca_path) {
         ext[el++] = 0; ext[el++] = 0x0a; ext[el++] = 0; ext[el++] = 6;
         ext[el++] = 0; ext[el++] = 4; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 0x17;
-        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 12;
-        ext[el++] = 0; ext[el++] = 10; ext[el++] = 0x08; ext[el++] = 0x04;
+        ext[el++] = 0; ext[el++] = 0x0d; ext[el++] = 0; ext[el++] = 14;
+        ext[el++] = 0; ext[el++] = 12; ext[el++] = 0x08; ext[el++] = 0x04;
         ext[el++] = 0x04; ext[el++] = 0x01; ext[el++] = 0x05; ext[el++] = 0x01;
-        ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x08; ext[el++] = 0x07;
+        ext[el++] = 0x04; ext[el++] = 0x03; ext[el++] = 0x05; ext[el++] = 0x03;
+        ext[el++] = 0x08; ext[el++] = 0x07;
         ext[el++] = 0; ext[el++] = 0x33; ext[el++] = 0; ext[el++] = 38;
         ext[el++] = 0; ext[el++] = 36; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 32;
@@ -2326,13 +2340,14 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     ch[cl++]=3; ch[cl++]=3;
     for (int i=0;i<32;i++) ch[cl++]=client_random[i];
     ch[cl++]=0; /* session id */
-    ch[cl++]=0; ch[cl++]=14;
+    ch[cl++]=0; ch[cl++]=16;
     ch[cl++]=0x00; ch[cl++]=0x9c; /* TLS_RSA_WITH_AES_128_GCM_SHA256 */
     ch[cl++]=0xC0; ch[cl++]=0x2F; /* TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 */
     ch[cl++]=0x00; ch[cl++]=0x9D; /* TLS_RSA_WITH_AES_256_GCM_SHA384 */
     ch[cl++]=0xC0; ch[cl++]=0x30; /* TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 */
     ch[cl++]=0xCC; ch[cl++]=0xA8; /* TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 */
     ch[cl++]=0xC0; ch[cl++]=0x2B; /* TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 */
+    ch[cl++]=0xC0; ch[cl++]=0x2C; /* TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 */
     ch[cl++]=0xCC; ch[cl++]=0xA9; /* TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 */
     ch[cl++]=1; ch[cl++]=0; /* compression */
     {
@@ -2373,11 +2388,12 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
         ext[el++]=0; ext[el++]=0x0b; ext[el++]=0; ext[el++]=2;
         ext[el++]=1; ext[el++]=0;
         /* signature_algorithms: rsa_pkcs1_sha256/sha384 + ecdsa_secp256r1_sha256 */
-        ext[el++]=0; ext[el++]=0x0d; ext[el++]=0; ext[el++]=8;
-        ext[el++]=0; ext[el++]=6;
+        ext[el++]=0; ext[el++]=0x0d; ext[el++]=0; ext[el++]=10;
+        ext[el++]=0; ext[el++]=8;
         ext[el++]=0x04; ext[el++]=0x01;
         ext[el++]=0x05; ext[el++]=0x01;
         ext[el++]=0x04; ext[el++]=0x03;
+        ext[el++]=0x05; ext[el++]=0x03;
         ch[cl++]=(u8)(el>>8); ch[cl++]=(u8)el;
         for (u32 i=0;i<el;i++) ch[cl++]=ext[i];
     }
@@ -2413,7 +2429,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
                 if (pos+3>ml) return -8;
                 u32 cs=((u32)mb[pos]<<8)|mb[pos+1];
                 if (cs!=0x009c && cs!=0xC02F && cs!=0x009D && cs!=0xC030 &&
-                    cs!=0xCCA8 && cs!=0xC02B && cs!=0xCCA9) return -9;
+                    cs!=0xCCA8 && cs!=0xC02B && cs!=0xCCA9 && cs!=0xC02C) return -9;
                 sel_cipher=cs;
                 pos+=2; pos++; /* cipher + compression */
                 if (pos+2<=ml) {
@@ -2464,9 +2480,9 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     if (!x509_host_match(&chain[0],host)) return -15;
     srv=chain[0];
     const u8 *sn=0; u32 snl=0, se=0;
-    int is_ecdsa_auth = (sel_cipher==0xC02B || sel_cipher==0xCCA9);
+    int is_ecdsa_auth = (sel_cipher==0xC02B || sel_cipher==0xC02C || sel_cipher==0xCCA9);
     int is_ecdhe = (sel_cipher==0xC02F || sel_cipher==0xC030 || sel_cipher==0xCCA8 ||
-                    sel_cipher==0xC02B || sel_cipher==0xCCA9);
+                    sel_cipher==0xC02B || sel_cipher==0xC02C || sel_cipher==0xCCA9);
     if (!is_ecdsa_auth && x509_pubkey(&srv,&sn,&snl,&se)!=0) return -16;
     u8 premaster[48]; u8 cke[300]; u32 ckel=0; u32 prelen=48;
     if (is_ecdhe) {
@@ -2496,6 +2512,11 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
             const u8 *ep=0; u32 epl=0;
             if (x509_ec_pubkey(&srv,&ep,&epl)!=0) return -17;
             if (ecdsa_p256_verify_sha256(signed_msg,smlen,ske_body+spos,slen,ep,epl)!=0)
+                return -17;
+        } else if (salg==0x0503) {
+            const u8 *ep=0; u32 epl=0;
+            if (x509_ec_pubkey(&srv,&ep,&epl)!=0) return -17;
+            if (ecdsa_p256_verify_sha384(signed_msg,smlen,ske_body+spos,slen,ep,epl)!=0)
                 return -17;
         } else return -17;
         u8 shared[32];
@@ -2536,7 +2557,7 @@ static int tls_connect12(int fd, const char *host, const char *ca_path) {
     if (tls_record_send(fd,22,hmsg,4+ckel)!=0) return -18;
     u8 seed[64];
     for (int i=0;i<32;i++) { seed[i]=client_random[i]; seed[32+i]=server_random[i]; }
-    int is384 = (sel_cipher==0x009D || sel_cipher==0xC030);
+    int is384 = (sel_cipher==0x009D || sel_cipher==0xC030 || sel_cipher==0xC02C);
     int is_chacha = (sel_cipher==0xCCA8 || sel_cipher==0xCCA9);
     u32 keylen = (is384 || is_chacha) ? 32u : 16u;
     u32 thlen = is384 ? 48u : 32u;

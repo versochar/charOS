@@ -467,6 +467,8 @@ def main():
           b"TLS12-ECDSA-AES128-OK\n", "ECDHE-ECDSA-AES128-GCM-SHA256:@SECLEVEL=0")
     serve(18471, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"),
           b"TLS12-ECDSA-CHACHA20-OK\n", "ECDHE-ECDSA-CHACHA20-POLY1305:@SECLEVEL=0")
+    serve(18473, os.path.join(CERTS, "ec-server.crt"), os.path.join(CERTS, "ec-server.key"),
+          b"TLS12-ECDSA-AES256-OK\n", "ECDHE-ECDSA-AES256-GCM-SHA384:@SECLEVEL=0")
     serve_stall(18454, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     serve_h2(18448, os.path.join(CERTS, "server.crt"), os.path.join(CERTS, "server.key"))
     H2_STATS.clear()
@@ -646,6 +648,10 @@ def main():
         txt = wait_seen(b"TLS12-ECDSA-CHACHA20-OK")
         check("TLS 1.2 ECDHE-ECDSA-CHACHA20-POLY1305 (P-256 leaf auth)",
               b"[CURL] HTTPS OK status=200" in txt and b"TLS12-ECDSA-CHACHA20-OK" in txt, txt[-1400:])
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18473/")
+        txt = wait_seen(b"TLS12-ECDSA-AES256-OK")
+        check("TLS 1.2 ECDHE-ECDSA-AES256-GCM-SHA384 (ecdsa_secp256r1_sha384)",
+              b"[CURL] HTTPS OK status=200" in txt and b"TLS12-ECDSA-AES256-OK" in txt, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18472/")
         txt = wait_seen(b"Cipher    : ECDHE-RSA-AES256-GCM-SHA384")
         check("TLS 1.2 ECDHE-RSA-AES256-GCM-SHA384 rsa_pkcs1_sha384 SKE",
