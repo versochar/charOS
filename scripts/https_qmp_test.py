@@ -532,6 +532,43 @@ def main():
                       b"ED448-LEAF-CV-OK\n")
     serve_tls13_ecdsa(18508, os.path.join(CERTS, "ed448-full-leaf.crt"), os.path.join(CERTS, "ed448-server.key"),
                       b"ED448-FULL-CHAIN-OK\n")
+    PSK_STATS = {"resumed": 0, "full": 0}
+    def serve_psk_resume(port, cert, key):
+        ss = socket.socket()
+        ss.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ss.bind(("127.0.0.1", port)); ss.listen(4); ss.settimeout(600)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+        ctx.set_alpn_protocols(["http/1.1"])
+        ctx.load_cert_chain(cert, key)
+        while True:
+            try: c, _ = ss.accept()
+            except Exception: return
+            try:
+                tls = ctx.wrap_socket(c, server_side=True)
+                reused = bool(getattr(tls, "session_reused", False))
+                tls.settimeout(10)
+                head, _ = recv_req(tls)
+                if reused:
+                    PSK_STATS["resumed"] += 1
+                    body = b"RESUMED-PSK-OK\n"
+                    resp = (b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                            str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+                else:
+                    PSK_STATS["full"] += 1
+                    resp = (b"HTTP/1.1 302 Found\r\nLocation: /final\r\n"
+                            b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                tls.sendall(resp)
+                tls.close()
+            except Exception as e:
+                print("PSKERR", repr(e), flush=True)
+                try: c.close()
+                except Exception: pass
+    threading.Thread(target=serve_psk_resume,
+                     args=(18515, os.path.join(CERTS, "crl-good-server.crt"),
+                           os.path.join(CERTS, "server.key")), daemon=True).start()
+    time.sleep(0.3)
     # Faz 4.38: ctypes libssl KeyUpdate sunuculari (18513=not_requested, 18514=requested)
     import ctypes as _ct, select as _sel
     _libssl = _ct.CDLL("libssl.so.3", use_errno=True)
@@ -1225,6 +1262,19 @@ def main():
         txt = wait_seen(b"KEYUPDATE-REQ-OK", timeout=8.0)
         check("TLS 1.3 KeyUpdate (requested) yanit + anahtar rotasyonu",
               txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"KEYUPDATE-REQ-OK" in txt, txt[-1400:])
+        ok0 = read_ser().count(b"[CURL] HTTPS OK status=200")
+        t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf -L https://10.0.2.2:18515/")
+        end = time.time() + 8.0
+        txt = read_ser()
+        while time.time() < end:
+            txt = read_ser()
+            if txt.count(b"[CURL] HTTPS OK status=200") > ok0 and PSK_STATS.get("resumed", 0) >= 1:
+                break
+            if b"TRAP" in txt: break
+            time.sleep(0.05)
+        check("TLS 1.3 PSK resumption (302 sonrasi resumed baglanti)",
+              txt.count(b"[CURL] HTTPS OK status=200") > ok0 and b"RESUMED-PSK-OK" in txt and
+              PSK_STATS.get("resumed", 0) >= 1 and PSK_STATS.get("full", 0) >= 1, txt[-1400:])
         t.cmd("exec ldso64 /boot/apps/wcurl64dyn.elf https://10.0.2.2:18444/")
         want = b"[CURL] FAIL code=-14 url=https://10.0.2.2:18444/"
         txt2 = wait_seen(want)

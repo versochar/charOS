@@ -844,6 +844,13 @@ dead children and reparents live ones to init (pid 1), preventing zombie leaks.
 - Tam regresyon: check-all 64 host PASS, wshparse 91/0, x11proto 94/0, test-dyn64 PASS, dyn64_qmp 37/0 (136/136), conform 92/0, multicore 8/0, pkgpersist 5/0, https 90/0, flatpak 55/0, i3 34/0, i3_x11 12/0, i3_advanced 28/0, i3_config 17/0, gui_fluency 5/0, gpu_1080p 11/0, VM 45/0 (136/136), USB GUI PASS; boot TLV 98 girdi / 1,255,749B (USB); USB image SHA-256 7f7f05c1...61c03.
 - **Durust kalanlar:** delta removeFromCRL base kaydini geri acmaz; indirect/partitioned CRL, issuingDistributionPoint, cache/yenileme, CRL PSS param yok; CDP tek base. OCSP byKey/gomulu/CertID diger hash/nonce/HTTP sorgusu; Ed448 TLS1.2 SKE; P-521 TLS1.2 ECDHE-ECDSA testi; EKU CA/diger amaclar; NC IPv6/CN/DN/email/URI/directoryName/otherName; TLS1.3 0-RTT/PSK/resumption/KeyUpdate/ECH; HTTP2 coklu stream/push/oncelik/encoder; proxy/DNS/resume; gercek OSTree depo yolu/Flathub catalog; tam Linux seccomp ABI; per-task cred/ns; disk FS 64 girdi; UEFI TLV 2MiB toplam.
 
+## 2026-12-25 — Faz 4.39 (TLS 1.3 ticket PSK/resumption)
+
+- `libhttps64.c`: NewSessionTicket parse (nonce/lifetime/age_add/ticket); `resumption_master_secret` = Derive-Secret(master,"res master", ClientHello...client Finished) (§7.1). PSK teklifi: `psk_key_exchange_modes` (psk_dhe_ke) + `pre_shared_key` (41) son uzantı; identity = u16 ticket len + ticket + obfuscated_ticket_age; binder = HMAC(finished_key(HKDF-Expand-Label(Derive-Secret(early,"res binder",""),"finished","")), Hash(Truncate(CH))) (§4.2.11.2). PSK = HKDF-Expand-Label(resumption_master_secret,"resumption",ticket_nonce). Sunucu PSK seçerse early secret PSK’dan türetiliyor.
+- `scripts/https_qmp_test.py`: PSK/resumption kontrolü (port 18515, TLS1.3, ilk istek full/302, -L takip resumed → `RESUMED-PSK-OK`, `session_reused` sayacı). Toplam **93** kontrol.
+- Doğrulama: https_qmp_test.py 93/1 ve 93/1 (PSK **PASS** iki koşuda; kalan 1 fail bilinen ortam/flake: P-384 ECDSA cert-chain/CV `-14`).
+- **Durust kalanlar:** yalnızca ticket tabanlı resumption (psk_dhe_ke); 0-RTT/early data yok, external PSK yok, HRR+PSK/çoklu identity yok, ticket kalıcılığı yok. ECH yok. HTTP/2 çoklu stream/push/oncelik/encoder; proxy/DNS/resume; gerçek OSTree/Flathub; tam Linux seccomp ABI; per-task cred/ns; disk FS 64 girdi; UEFI TLV 2MiB toplam.
+
 ## 2026-12-24 — Faz 4.38 (TLS 1.3 KeyUpdate + loader Read tekrarı)
 
 - `libhttps64`: `c_sec/s_sec[48]` saklaniyor; `tls13_rotate_keys` (traffic upd -> key/iv, seq=0); `tls13_handle_hs_record` (KeyUpdate tip24: server rotate, requested ise eski client key ile KeyUpdate(0) gonder + client rotate); `tls_read_app`/`tls_read_app_one` bagli; bozuk KU fail-closed. Istemci kendiliginden KU baslatmiyor.

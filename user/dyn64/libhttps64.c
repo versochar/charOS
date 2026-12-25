@@ -3536,6 +3536,7 @@ struct tls_conn {
     u8 ckey[32], skey[32], civ[12], siv[12];
     u8 civ13[12], siv13[12];
     u8 c_sec[48], s_sec[48]; /* TLS1.3 uygulama trafik sirretleri (KeyUpdate) */
+    u8 res_base[48], fin_hash[48]; /* resumption master secret tabani + fin transcript hash */
     u64 cseq, sseq;
     int enc;
     int is13;
@@ -3625,6 +3626,11 @@ static int tls_parse_url(const char *url, char *host, u32 hcap, u16 *port, char 
 }
 /* ---- TLS 1.3 (X25519 + AES-128-GCM-SHA256 + RSA-PSS) ---- */
 static int g_tls_h2_offer, g_tls_h2_alpn;
+/* Faz 4.39: TLS1.3 PSK resumption ticket durumu */
+static u8 g_tls_ticket[2048]; u32 g_tls_ticket_len;
+static u8 g_tls_ticket_nonce[255]; u32 g_tls_ticket_nonce_len;
+u32 g_tls_ticket_lifetime, g_tls_ticket_age_add; u64 g_tls_ticket_rx_ms;
+u8 g_tls_resumption_secret[48]; int g_tls_ticket_cipher, g_tls_ticket_valid;
 static void tls13_hash(int is384, const u8 *p, u32 n, u8 *out) {
     if (is384) sha384_buf(p, n, out); else sha256_buf(p, n, out);
 }
@@ -3725,7 +3731,8 @@ static int tls13_record_recv(int fd, const u8 key[32], const u8 iv[12],
     *outlen = n;
     return 0;
 }
-static int tls13_parse_sh(const u8 *body, u32 len, u8 srv_pub[32], u32 *out_ext, u32 *out_cs) {
+static int tls13_parse_sh(const u8 *body, u32 len, u8 srv_pub[32], u32 *out_ext, u32 *out_cs,
+                          int *out_psk) {
     if (len < 38) return -1;
     u32 pos = 2 + 32;
     u8 sid = body[pos++]; pos += sid;
@@ -3747,6 +3754,7 @@ static int tls13_parse_sh(const u8 *body, u32 len, u8 srv_pub[32], u32 *out_ext,
         if (pos + l > end) return -1;
         const u8 *d = body + pos;
         if (et == 0x002b && l == 2) { if ((d[0] == 3) && (d[1] == 4)) got_ver = 1; }
+        else if (et == 0x0029 && l == 2) { if (d[0] == 0 && d[1] == 0 && out_psk) *out_psk = 1; }
         else if (et == 0x0033 && l >= 36) {
             u32 grp = ((u32)d[0] << 8) | d[1];
             u32 kl = ((u32)d[2] << 8) | d[3];
@@ -3791,25 +3799,46 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     if (u_getrandom(priv, 32) < 0) return -1;
     for (int i = 0; i < 32; i++) base[i] = 0; base[0] = 9;
     x25519_scalarmult(cli_pub, priv, base);
-    u8 ch[512]; u32 cl = 0;
+    int use_psk = 0, psk_is384 = 0; u32 psk_hl = 32;
+    u32 binder_body_pos = 0; int have_binder_pos = 0;
+    u32 id_list_len = 0, bind_list_len = 0, psk_ext_len = 0, psk_data_off = 0, psk_cut_ch = 0;
+    if (g_tls_ticket_valid && g_tls_ticket_len) {
+        u64 now_ms = https_now_ms();
+        u64 age_ms = now_ms >= g_tls_ticket_rx_ms ? now_ms - g_tls_ticket_rx_ms : 0;
+        if (g_tls_ticket_lifetime == 0 ||
+            age_ms < (u64)g_tls_ticket_lifetime * 1000ULL) {
+            use_psk = 1;
+            psk_is384 = (g_tls_ticket_cipher == 2);
+            psk_hl = psk_is384 ? 48 : 32;
+        }
+    }
+    u8 ch[1024]; u32 cl = 0;
     ch[cl++] = 3; ch[cl++] = 3;
     for (int i = 0; i < 32; i++) ch[cl++] = client_random[i];
     ch[cl++] = 0; /* legacy_session_id */
-    ch[cl++] = 0; ch[cl++] = 22;
-    ch[cl++] = 0x13; ch[cl++] = 0x01; /* TLS_AES_128_GCM_SHA256 */
-    ch[cl++] = 0x13; ch[cl++] = 0x02; /* TLS_AES_256_GCM_SHA384 */
-    ch[cl++] = 0x13; ch[cl++] = 0x03; /* TLS_CHACHA20_POLY1305_SHA256 */
-    ch[cl++] = 0x00; ch[cl++] = 0x9c; /* TLS1.2 RSA AES128-GCM-SHA256 */
-    ch[cl++] = 0xC0; ch[cl++] = 0x2F; /* TLS1.2 ECDHE-RSA AES128-GCM-SHA256 */
-    ch[cl++] = 0x00; ch[cl++] = 0x9D; /* TLS1.2 RSA AES256-GCM-SHA384 */
-    ch[cl++] = 0xC0; ch[cl++] = 0x30; /* TLS1.2 ECDHE-RSA AES256-GCM-SHA384 */
-    ch[cl++] = 0xCC; ch[cl++] = 0xA8; /* TLS1.2 ECDHE-RSA CHACHA20-POLY1305-SHA256 */
-    ch[cl++] = 0xC0; ch[cl++] = 0x2B; /* TLS1.2 ECDHE-ECDSA AES128-GCM-SHA256 */
-    ch[cl++] = 0xC0; ch[cl++] = 0x2C; /* TLS1.2 ECDHE-ECDSA AES256-GCM-SHA384 */
-    ch[cl++] = 0xCC; ch[cl++] = 0xA9; /* TLS1.2 ECDHE-ECDSA CHACHA20-POLY1305-SHA256 */
+    if (use_psk) {
+        /* PSK teklifi: yalniz ticket'in cipher suite'i (binder hash uyumu) */
+        ch[cl++] = 0; ch[cl++] = 2;
+        if (g_tls_ticket_cipher == 2) { ch[cl++] = 0x13; ch[cl++] = 0x02; }
+        else if (g_tls_ticket_cipher == 1) { ch[cl++] = 0x13; ch[cl++] = 0x03; }
+        else { ch[cl++] = 0x13; ch[cl++] = 0x01; }
+    } else {
+        ch[cl++] = 0; ch[cl++] = 22;
+        ch[cl++] = 0x13; ch[cl++] = 0x01; /* TLS_AES_128_GCM_SHA256 */
+        ch[cl++] = 0x13; ch[cl++] = 0x02; /* TLS_AES_256_GCM_SHA384 */
+        ch[cl++] = 0x13; ch[cl++] = 0x03; /* TLS_CHACHA20_POLY1305_SHA256 */
+        ch[cl++] = 0x00; ch[cl++] = 0x9c; /* TLS1.2 RSA AES128-GCM-SHA256 */
+        ch[cl++] = 0xC0; ch[cl++] = 0x2F; /* TLS1.2 ECDHE-RSA AES128-GCM-SHA256 */
+        ch[cl++] = 0x00; ch[cl++] = 0x9D; /* TLS1.2 RSA AES256-GCM-SHA384 */
+        ch[cl++] = 0xC0; ch[cl++] = 0x30; /* TLS1.2 ECDHE-RSA AES256-GCM-SHA384 */
+        ch[cl++] = 0xCC; ch[cl++] = 0xA8; /* TLS1.2 ECDHE-RSA CHACHA20-POLY1305-SHA256 */
+        ch[cl++] = 0xC0; ch[cl++] = 0x2B; /* TLS1.2 ECDHE-ECDSA AES128-GCM-SHA256 */
+        ch[cl++] = 0xC0; ch[cl++] = 0x2C; /* TLS1.2 ECDHE-ECDSA AES256-GCM-SHA384 */
+        ch[cl++] = 0xCC; ch[cl++] = 0xA9; /* TLS1.2 ECDHE-ECDSA CHACHA20-POLY1305-SHA256 */
+    }
     ch[cl++] = 1; ch[cl++] = 0;
     {
-        u8 ext[256]; u32 el = 0;
+        u8 ext[768]; u32 el = 0;
         u32 hl = (u32)strlen(host);
         if (hl > 63) return -1;
         ext[el++] = 0; ext[el++] = 0;
@@ -3849,12 +3878,66 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
         ext[el++] = 0; ext[el++] = 36; ext[el++] = 0; ext[el++] = 0x1d;
         ext[el++] = 0; ext[el++] = 32;
         for (int i = 0; i < 32; i++) ext[el++] = cli_pub[i];
+        if (use_psk && el + g_tls_ticket_len + psk_hl + 32 <= sizeof(ext)) {
+            /* psk_key_exchange_modes (45): [psk_dhe_ke=1] */
+            ext[el++] = 0; ext[el++] = 45; ext[el++] = 0; ext[el++] = 2;
+            ext[el++] = 1; ext[el++] = 1;
+            /* pre_shared_key (41) - son uzanti */
+            id_list_len = 2 + g_tls_ticket_len + 4;
+            bind_list_len = 1 + psk_hl; /* binder opaque<32..255>: 1 bayt uzunluk */
+            psk_ext_len = 2 + id_list_len + 2 + bind_list_len;
+            ext[el++] = 0; ext[el++] = 41;
+            ext[el++] = (u8)(psk_ext_len >> 8); ext[el++] = (u8)psk_ext_len;
+            psk_data_off = el;
+            ext[el++] = (u8)(id_list_len >> 8); ext[el++] = (u8)id_list_len;
+            ext[el++] = (u8)(g_tls_ticket_len >> 8); ext[el++] = (u8)g_tls_ticket_len;
+            for (u32 i = 0; i < g_tls_ticket_len; i++) ext[el++] = g_tls_ticket[i];
+            {
+                u64 now_ms = https_now_ms();
+                u64 age_ms = now_ms >= g_tls_ticket_rx_ms ? now_ms - g_tls_ticket_rx_ms : 0;
+                u32 obf_age = (u32)(age_ms + g_tls_ticket_age_add);
+                ext[el++] = (u8)(obf_age >> 24); ext[el++] = (u8)(obf_age >> 16);
+                ext[el++] = (u8)(obf_age >> 8); ext[el++] = (u8)obf_age;
+            }
+            ext[el++] = (u8)(bind_list_len >> 8); ext[el++] = (u8)bind_list_len;
+            ext[el++] = (u8)psk_hl;
+            binder_body_pos = el;
+            for (u32 i = 0; i < psk_hl; i++) ext[el++] = 0;
+        } else {
+            use_psk = 0;
+        }
         ch[cl++] = (u8)(el >> 8); ch[cl++] = (u8)el;
-        for (u32 i = 0; i < el; i++) ch[cl++] = ext[i];
+        {
+            u32 ext_start_cl = cl;
+            for (u32 i = 0; i < el; i++) ch[cl++] = ext[i];
+            if (use_psk) {
+                binder_body_pos = ext_start_cl + binder_body_pos;
+                psk_cut_ch = ext_start_cl + psk_data_off + 2 + id_list_len;
+                have_binder_pos = 1;
+            }
+        }
     }
-    u8 hsrec[4 + 512]; u32 ch_hlen = 4 + cl;
+    u8 hsrec[4 + 1024]; u32 ch_hlen = 4 + cl;
     hsrec[0] = 1; hsrec[1] = 0; hsrec[2] = (u8)(cl >> 8); hsrec[3] = (u8)cl;
     for (u32 i = 0; i < cl; i++) hsrec[4 + i] = ch[i];
+    if (use_psk && have_binder_pos) {
+        /* PSK = HKDF-Expand-Label(resumption_master_secret, "resumption", ticket_nonce) */
+        u8 zeros[48]; for (int i = 0; i < 48; i++) zeros[i] = 0;
+        u8 psk[48];
+        hkdf_expand_label(psk_is384, g_tls_resumption_secret, "resumption",
+                          g_tls_ticket_nonce, g_tls_ticket_nonce_len, psk, psk_hl);
+        u8 psk_early[48], binder_key[48], emptyh[48], phash[48], finished_key[48], binder[48];
+        hkdf_extract(psk_is384, zeros, psk_hl, psk, psk_hl, psk_early);
+        tls13_hash(psk_is384, (const u8 *)"", 0, emptyh);
+        /* resumption PSK => "res binder" (RFC 8446 7.1) */
+        tls13_derive_secret(psk_is384, psk_early, "res binder", emptyh, binder_key);
+        /* binder = HMAC(finished_key, Hash(Truncate(ClientHello))) (RFC 8446 4.2.11.2 / 4.4.4) */
+        hkdf_expand_label(psk_is384, binder_key, "finished", (const u8 *)"", 0, finished_key, psk_hl);
+        u32 cut_hsrec = 4 + psk_cut_ch;
+        tls13_hash(psk_is384, hsrec, cut_hsrec, phash);
+        tls13_hmac(psk_is384, finished_key, psk_hl, phash, psk_hl, 0, 0, 0, 0, binder);
+        for (u32 i = 0; i < psk_hl; i++) hsrec[4 + binder_body_pos + i] = binder[i];
+    }
     for (u32 i = 0; i < ch_hlen; i++) tr[trlen++] = hsrec[i];
     u8 rh[5] = { 22, 3, 1, (u8)(ch_hlen >> 8), (u8)ch_hlen };
     if (tls_send_all(fd, rh, 5) != 0 || tls_send_all(fd, hsrec, ch_hlen) != 0) return -3;
@@ -3868,7 +3951,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     if (rbuf[0] != 2 || 4 + shlen > (u32)rn) return -4;
     for (u32 i = 0; i < 4 + shlen; i++) tr[trlen++] = rbuf[i];
     u8 srv_pub[32]; u32 shext = 0, sel_cs = 0;
-    int pr = tls13_parse_sh(rbuf + 4, shlen, srv_pub, &shext, &sel_cs);
+    int psk_selected = 0;
+    int pr = tls13_parse_sh(rbuf + 4, shlen, srv_pub, &shext, &sel_cs, &psk_selected);
     if (pr != 0) return pr;
     int cipher = (sel_cs == 0x1302) ? 2 : ((sel_cs == 0x1303) ? 1 : 0);
     int is384 = (sel_cs == 0x1302) ? 1 : 0;
@@ -3880,7 +3964,14 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     u8 zeros[48]; for (int i = 0; i < 48; i++) zeros[i] = 0;
     u8 empty_hash[48]; tls13_hash(is384, (const u8 *)"", 0, empty_hash);
     u8 early[48], derived[48], hs_secret[48], shared[32];
-    hkdf_extract(is384, zeros, (u32)hash_len, zeros, (u32)hash_len, early);
+    if (use_psk && psk_selected) {
+        u8 psk2[48];
+        hkdf_expand_label(is384, g_tls_resumption_secret, "resumption",
+                          g_tls_ticket_nonce, g_tls_ticket_nonce_len, psk2, (u32)hash_len);
+        hkdf_extract(is384, zeros, (u32)hash_len, psk2, (u32)hash_len, early);
+    } else {
+        hkdf_extract(is384, zeros, (u32)hash_len, zeros, (u32)hash_len, early);
+    }
     hkdf_expand_label(is384, early, "derived", empty_hash, (u32)hash_len, derived, (u32)hash_len);
     x25519_scalarmult(shared, priv, srv_pub);
     hkdf_extract(is384, derived, (u32)hash_len, shared, 32, hs_secret);
@@ -4047,7 +4138,8 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
             for (u32 i = 0; i < 4 + mlen; i++) tr[trlen++] = stream[i];
             got_cv = 1;
         } else if (mt == 20) { /* Finished */
-            if (!got_ee || !got_cert || !got_cv || mlen != (u32)hash_len) return -29;
+            if ((!psk_selected && (!got_ee || !got_cert || !got_cv)) ||
+                mlen != (u32)hash_len) return -29;
             u8 fkey[48], expv[48], th2[48];
             hkdf_expand_label(is384, s_hs, "finished", 0, 0, fkey, (u32)hash_len);
             tls13_hash(is384, tr, trlen, th2);
@@ -4079,6 +4171,9 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     }
     c_fin[0] = 20; c_fin[1] = 0; c_fin[2] = 0; c_fin[3] = (u8)hash_len;
     for (int i = 0; i < hash_len; i++) c_fin[4 + i] = c_verify[i];
+    /* resumption master secret transcript = ...server Finished + client Finished */
+    for (u32 i = 0; i < (u32)(4 + hash_len); i++) { if (trlen < sizeof(tr)) tr[trlen++] = c_fin[i]; }
+    u8 client_fin_hash[48]; tls13_hash(is384, tr, trlen, client_fin_hash);
     if (tls13_record_send(fd, c_hk, c_hiv, cseq, cipher, 22, c_fin, (u32)(4 + hash_len)) != 0) return -32;
     cseq++;
     (void)cseq;
@@ -4091,6 +4186,7 @@ static int tls13_connect(int fd, const char *host, const char *ca_path, const ch
     hkdf_expand_label(is384, s_ap, "key", 0, 0, g_tls_last.skey, klen);
     hkdf_expand_label(is384, s_ap, "iv", 0, 0, g_tls_last.siv13, 12);
     for (int i = 0; i < hash_len; i++) { g_tls_last.c_sec[i] = c_ap[i]; g_tls_last.s_sec[i] = s_ap[i]; }
+    for (int i = 0; i < hash_len; i++) { g_tls_last.res_base[i] = master_secret[i]; g_tls_last.fin_hash[i] = client_fin_hash[i]; }
     g_tls_last.cseq = 0; g_tls_last.sseq = 0;
     return 0;
 }
@@ -4508,7 +4604,38 @@ static int tls13_rotate_keys(struct tls_conn *tc, int client_side) {
     return 0;
 }
 static int tls13_handle_hs_record(struct tls_conn *tc, const u8 *dec, u32 dn) {
-    if (dn < 5 || dec[0] != 24) return 0; /* NST vb. yoksay */
+    if (dn >= 16 && dec[0] == 4) { /* Faz 4.39: NewSessionTicket */
+        u32 lifetime = ((u32)dec[4] << 24) | ((u32)dec[5] << 16) | ((u32)dec[6] << 8) | dec[7];
+        u32 age_add = ((u32)dec[8] << 24) | ((u32)dec[9] << 16) | ((u32)dec[10] << 8) | dec[11];
+        u32 off = 12;
+        u32 nonce_len = dec[off++];
+        if (nonce_len > sizeof(g_tls_ticket_nonce)) return -1;
+        for (u32 i = 0; i < nonce_len; i++) g_tls_ticket_nonce[i] = dec[off + i];
+        g_tls_ticket_nonce_len = nonce_len;
+        off += nonce_len;
+        if (off + 2 > dn) return -1;
+        u32 tlen = ((u32)dec[off] << 8) | dec[off+1]; off += 2;
+        if (tlen == 0 || tlen > sizeof(g_tls_ticket) || off + 2 > dn) return -1;
+        for (u32 i = 0; i < tlen && off + i < dn; i++) g_tls_ticket[i] = dec[off+i];
+        off += tlen;
+        if (off + 2 > dn) return -1;
+        u32 extlen = ((u32)dec[off] << 8) | dec[off+1]; off += 2;
+        if (off + extlen != dn) return -1;
+        g_tls_ticket_len = tlen;
+        g_tls_ticket_lifetime = lifetime;
+        g_tls_ticket_age_add = age_add;
+        g_tls_ticket_rx_ms = https_now_ms();
+        g_tls_ticket_cipher = tc->cipher;
+        {
+            int is384 = (tc->cipher == 2);
+            int hl = is384 ? 48 : 32;
+            tls13_derive_secret(is384, tc->res_base, "res master", tc->fin_hash,
+                                g_tls_resumption_secret);
+        }
+        g_tls_ticket_valid = 1;
+        return 0;
+    }
+    if (dn < 5 || dec[0] != 24) return 0; /* diger handshake kayitlarini yoksay */
     if (dn != 5) return -1;
     u8 req = dec[4];
     if (req > 1) return -1;
